@@ -60,6 +60,23 @@ Play RX shows live video only: it does not record.
   USB 3 hub: a marginal one drops the adapter back to USB 2 (a black picture).
 - Tested with Cudy AC1300 - UK Amazon (No affiliate link) https://www.amazon.co.uk/dp/B084DNWSXK
 
+## Slower PCs (Intel N100, Celeron, older laptops)
+
+Each feed's video is decoded live, and that takes a good share of a processor core. If the picture stutters, breaks
+up or the log shows `decode` near 100%:
+
+- **Settings → Receivers → Spread decoding over more cores:** each feed's work shared across more of the
+  processor's cores instead of one doing most of it. The same picture.
+- A laptop: keep it on its **charger**, and set Windows **Power mode** to **Best performance**.
+- Turn off **Diversity** and **HD** if it still struggles (each takes processor time).
+- **The processor's power limit.** Many small PCs and laptops let the processor boost for the first half minute
+  or so, then hold it to a low long-term power limit: an Intel N100 mini PC, for example, drops from 15 W to 9 W
+  and its cores to well under half speed. If the picture is fine at first and **breaks up after about 30 seconds**,
+  this is the likely cause. Consider raising the long-term limit in the PC's **BIOS / UEFI setup** (look for
+  *PL1*, *Power Limit 1* or *Long Duration Power Limit*), for example to the short-term limit (*PL2*). Only if the
+  PC's cooling can take it: it runs warmer. Play RX doesn't change this itself. On Linux it can also be raised
+  until the next restart without the BIOS: see [docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md#the-picture-breaks-up-after-about-30-seconds-a-small-intel-pc).
+
 ## Windows
 
 Windows 10 or 11, 64-bit, with the Microsoft Edge WebView2 Runtime (part of Windows 11 and most Windows 10 PCs).

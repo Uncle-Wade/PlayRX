@@ -203,7 +203,26 @@ USB 3 controller is about the limit.
 ### The picture breaks up, or the Pi gets slow
 The CPU can't keep up: on a Pi 4 use one adapter, turn off Diversity and Sparkle repair in Settings, and make sure
 it isn't throttling (`vcgencmd get_throttled` should say `0x0`; add a fan/heatsink, use the official power
-supply). A Pi 5 or a PC does much better.
+supply). A Pi 5 or a PC does much better. A slower PC: **Settings → Receivers → Spread decoding over more cores**.
+
+### The picture breaks up after about 30 seconds (a small Intel PC)
+Many small PCs and laptops let the processor boost for the first half minute or so, then hold it to a low
+long-term power limit: an Intel N100 mini PC drops from 15 W to 9 W, and its cores from ~3 GHz to ~1.4 GHz. Check
+while Play RX shows a picture:
+```bash
+grep MHz /proc/cpuinfo                                                     # the cores' speed now
+cat /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw            # long-term limit (µW): 9000000 = 9 W
+cat /sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw            # short-term limit
+```
+If the long-term limit is well below the short-term one and the cores sit far below their top speed, consider
+raising it, if the PC's cooling can take it (it runs warmer; watch `sensors` or the temperatures in your desktop's
+system monitor). Until the next restart, to the short-term limit:
+```bash
+cat /sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw | sudo tee /sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw
+```
+For good: in the PC's **BIOS / UEFI setup** (*PL1*, *Power Limit 1* or *Long Duration Power Limit*). Some firmware
+locks the limit: then the cores stay slow after the command, and only the BIOS can change it. Play RX doesn't
+change this itself.
 
 ### Other computers can't open the page
 - Use the address from `hostname -I` (`http://<that address>:8090/`); `.local` names don't work on every network.
