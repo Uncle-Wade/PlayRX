@@ -688,6 +688,12 @@ views.settings = (el, arg) => {
         place, usually without losing a picture, and a bank that would arrive too late is skipped instead of restarting the
         stream. Turn it off if an adapter seems worse with it. Takes effect at each adapter's next stream start.</div></div>
         <input type="checkbox" class="switch" data-s="usb3_recovery"></div>
+      <div class="setting"><div><div class="setting-t">Spread decoding over more cores <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">For slower PCs (Intel N100 or Celeron, older laptops): each feed's work is shared across more of the
+        processor's cores, instead of one core doing most of it. Turn it on if the picture stutters or the log shows
+        <span class="mono">decode</span> near 100%. The same picture, a fraction of a millisecond later. On a fast PC it makes
+        no difference. Applies straight away.</div></div>
+        <input type="checkbox" class="switch" data-s="two_core"></div>
       <div class="setting" id="usbcheck-row"><div style="flex:1"><div class="setting-t">USB check</div>
         <div class="setting-d">Watches every open adapter for 20 s and reports how much of its stream arrives, the USB controller
         it is plugged into, and whether the PC is on battery. Nothing is interrupted: it measures the adapters

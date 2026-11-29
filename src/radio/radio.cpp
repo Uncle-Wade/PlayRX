@@ -122,6 +122,7 @@ void Radio::open(int bus, const std::string &port) {
   _rx = std::move(rx);
   _ddropped = 0;
   _dsp = std::thread([this] { dsp_loop(); });
+  kp::set_thread_hook(boost_thread);  // two-core decoding: the second decoding thread raised like this one
   _decoder = std::thread([this] { decode_loop(); });
   _rx->start([this](const uint8_t *b, size_t n, const wsdr::BankMeta &m) {
     on_bank(b, n, m.seq, m.gen, m.fs, m.centre_hz, m.shift_hz);
@@ -691,7 +692,8 @@ void Radio::decode_loop() {
       _frames_at_last = 0;
       _fps_t0_ms = now_ms();
     }
-    cur->set_async_frames(_lowlat.load(std::memory_order_relaxed));
+    // whole pictures built on a thread of their own: low latency, and two-core decoding (a third core for them)
+    cur->set_async_frames(_lowlat.load(std::memory_order_relaxed) || kp::two_core_decode_on());
     _dec_t = blk.t_s;
     cur->decode(blk.d.data(), blk.d.size(), blk.bad.size() == blk.d.size() ? blk.bad.data() : nullptr);
     busy += std::chrono::duration<double>(std::chrono::steady_clock::now() - ta).count();

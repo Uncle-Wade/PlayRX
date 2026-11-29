@@ -166,6 +166,11 @@ body.immersive .view-head { display: none; }
 .input.inline { background: transparent; border-color: transparent; height: 30px; padding: 0 6px; font-weight: 600; }
 .input.inline:hover { border-color: var(--border-strong); }
 .select { padding-right: 6px; }
+/* A dropdown's open list is drawn by the browser engine. Linux's (WebKitGTK) uses the desktop's light menu, where
+   the inherited near-white text vanished: the options get the theme's own colours. (color-scheme only on the
+   dropdowns: on :root it would make the OBS overlay pages' transparent background dark.) */
+select { color-scheme: dark; }
+select option, select optgroup { background: var(--surface-2); color: var(--text); }
 .seg { display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--r-sm); overflow: hidden; }
 .seg button { height: 32px; padding: 0 12px; border: 0; background: transparent; color: var(--text-2); font: 500 var(--fs-sm) var(--font); cursor: pointer; }
 .seg button + button { border-left: 1px solid var(--border-strong); }

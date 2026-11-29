@@ -1,9 +1,10 @@
 # Play RX on Linux
 
-On Linux, Play RX runs **headless**: there is no app window. It runs in the background (as a system service) and
-you use it from a web browser, on the same computer (`http://localhost:8090/`) or from any other computer,
-tablet or phone on the network. One script, `linux/install.sh`, installs the packages it needs, builds Play RX,
-installs it to `/opt/play-rx` and starts it.
+On a **Linux PC with a desktop**, Play RX is an app like on Windows: its own window, **Play RX** in the applications
+menu, started when you want it. On a **Raspberry Pi** it runs **headless**: no window, a system service that starts
+at every boot, and you use it from a web browser on any computer, tablet or phone on the network
+(`http://<the-pi>:8090/`). One script, `linux/install.sh`, installs the packages it needs, builds Play RX and
+installs it to `/opt/play-rx`. (A PC can run it as the headless service too: `bash linux/install.sh --service`.)
 
 Reckon on 10 minutes on a PC (20–30 on a Raspberry Pi) the first time.
 
@@ -56,7 +57,7 @@ cd ~
 git clone --recursive https://github.com/scerstt/PlayRX.git
 cd PlayRX
 (cd third_party/kepyur && git apply ../../patches/kepyur-000*.patch)
-(cd third_party/kepyur/third_party/wifi-sdr && git apply ../../../../patches/wifi-sdr-0001-windows.patch)
+(cd third_party/kepyur/third_party/wifi-sdr && git fetch -q origin && git checkout -q 9433c1f && git apply ../../../../patches/wifi-sdr-000*.patch)
 (cd third_party/kepyur/third_party/wifi-sdr/external/devourer && git apply ../../../../../../patches/devourer-0001-windows-usb.patch)
 (cd third_party/kepyur/third_party/libusb && git apply ../../../../patches/libusb-0001-winusb-raw-io.patch)
 ```
@@ -71,20 +72,22 @@ bash linux/install.sh
 
 It shows 6 steps, and everything also goes into `install.log` in that folder:
 
-1. **packages:** compiler, CMake, Ninja, pkg-config, libusb, libjpeg-turbo, xxd;
+1. **packages:** compiler, CMake, Ninja, pkg-config, libusb, libjpeg-turbo, xxd (and on a PC WebKitGTK, for the window);
 2. **the adapters:** a udev rule so Play RX can use them without root, and Linux's own RTL8812BU Wi-Fi drivers
    (`rtw88_8822bu`, `88x2bu`) blocked so they don't take the adapters (other Wi-Fi cards are not affected);
 3. **build;**
 4. **install** to `/opt/play-rx`;
-5. **service:** `play-rx`, started now and at every boot, running as you;
+5. **a PC:** **Play RX** in the applications menu (a service from an earlier install is switched off); **a Raspberry
+   Pi:** the `play-rx` service, started now and at every boot, running as you;
 6. the addresses to open.
 
-Options: `--no-service` installs without the service (start it yourself with `/opt/play-rx/play-rx`, stop it with
-Ctrl+C); `--sim` also builds the simulator (see [Trying it without adapters](#trying-it-without-adapters)).
+Options: `--service` runs it as the headless service on a PC too; `--no-service` installs a Pi without the service
+(start it yourself with `/opt/play-rx/play-rx`, stop it with Ctrl+C); `--sim` also builds the simulator (see [Trying it without adapters](#trying-it-without-adapters)).
 
 ## 4. Open it
 
-- On the same computer: **http://localhost:8090/**
+- A PC: **Play RX** in the applications menu (or `/opt/play-rx/play-rx` in a terminal). Closing the window quits it.
+- In a browser on the same computer: **http://localhost:8090/**
 - From another computer, tablet or phone on the same network: **http://&lt;address&gt;:8090/**, using one of the
   addresses the script printed (e.g. `http://192.168.1.50:8090/`), or `http://<hostname>.local:8090/` where
   `.local` names work.
@@ -92,12 +95,15 @@ Ctrl+C); `--sim` also builds the simulator (see [Trying it without adapters](#tr
 Then plug the adapters into USB 3 ports (if one was already plugged in during the install, unplug it and plug it
 back in once), open **Feeds** and add a feed per transmitter: its picture appears on **Live**.
 
-> On Linux the web page is always open to the network (there is no window to use instead). Anyone on your
-> network can open it, so use it on a network you trust.
+> Headless (a Pi, or the service) the web page is always open to the network: there is no window to use instead.
+> Anyone on your network can open it, so use it on a network you trust. In the app window, other devices reach it
+> only with Settings > Network on, as on Windows.
 
-Settings, feeds and adapter names are kept in `~/.local/share/play-rx`.
+Settings, feeds and adapter names are kept in `~/.local/share/play-rx`, with its log in `log.txt` there.
 
 ## Day to day
+
+The app (a PC): start it from the menu, close the window to quit. The service (a Pi, or `--service`):
 
 ```bash
 systemctl status play-rx            # running?

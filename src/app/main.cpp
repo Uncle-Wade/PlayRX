@@ -20,7 +20,7 @@
 #include <io.h>  // _commit
 #else
 // macOS / Linux: the engine loop under Win32's names, Unix process / path calls; macOS also the Cocoa bits
-// (mac_window.mm). Linux (a Raspberry Pi) is headless: no window, the UI only through the browser.
+// (mac_window.mm). Linux: the app window on a desktop (WebKitGTK, ARX_LINUX_WINDOW), headless on a Pi / as the service.
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -58,7 +58,12 @@ extern char **environ;
 #include <vector>
 
 #ifndef __linux__
-#include "webview/webview.h"  // the app window (WebView2 / WKWebView); Linux runs headless
+#include "webview/webview.h"  // the app window (WebView2 / WKWebView); Linux: below
+#endif
+#ifdef __linux__
+// Linux: headless (a Pi, the service, no desktop, --headless) or the app window on a desktop (ARX_LINUX_WINDOW).
+// Decided at the start of main(); until then (and in a build without the window) headless.
+bool g_headless = true;
 #endif
 
 #include "adapters.h"
@@ -80,6 +85,18 @@ extern char **environ;
 #ifdef ANALOGRX_SIM
 #include "sim.h"
 #endif
+#if defined(__linux__) && defined(ARX_LINUX_WINDOW)
+// the app window on a Linux desktop (WebKitGTK). After the other headers: GTK brings in X11's, whose macros (None,
+// Status, Bool ...) would break devourer's enums; dropped again for the rest of this file.
+#include "webview/webview.h"
+#undef None
+#undef Status
+#undef Bool
+#undef Success
+#undef Always
+#undef True
+#undef False
+#endif
 
 namespace {
 
@@ -96,12 +113,15 @@ std::wstring widen(const std::string &s) { return std::filesystem::path(std::u8s
 // Explorer's "open this folder / URL": Finder or the default browser, through /usr/bin/open (not waited for)
 void open_with_system(const std::string &target) {
 #ifdef __linux__
-  (void)target;  // headless: no desktop to open it on
-  return;
-#endif
+  if (g_headless) return;  // headless: no desktop to open it on
+  pid_t pid = 0;
+  const char *argv[] = {"xdg-open", target.c_str(), nullptr};  // the desktop's default browser / file manager
+  if (posix_spawnp(&pid, argv[0], nullptr, nullptr, const_cast<char *const *>(argv), environ) == 0)
+#else
   pid_t pid = 0;
   const char *argv[] = {"/usr/bin/open", target.c_str(), nullptr};
   if (posix_spawn(&pid, argv[0], nullptr, nullptr, const_cast<char *const *>(argv), environ) == 0)
+#endif
     std::thread([pid] { int st = 0; waitpid(pid, &st, 0); }).detach();
 }
 constexpr int SW_SHOWNORMAL = 1;
@@ -238,11 +258,12 @@ struct Settings {
   bool call_laps = true;    // speak each lap during the race
   bool comb = true;         // picture: comb filter (no ringing) vs the classic notch (DecoderOpts::luma_filter via ARX_LUMA)
   int msps = 20;            // receiver sample rate while watching: 20 (robust on Windows USB) or 40 (wider, cleaner)
-  bool diversity = false;   // video from both of each adapter's antennas (A + B combined), like diversity goggles
+  bool diversity = true;    // video from both of each adapter's antennas (A + B combined), like diversity goggles
   bool repair = false;      // sparkle repair: FM clicks patched over, badly hit lines kept from the last field
   bool offset_tune = true;  // tune each receiver ~4 MHz beside its pilot (off the chip's DC point: no edge stripes)
   bool acomb = true;        // adaptive comb: clean OSD text (no halo, no rainbow edges); NTSC with the comb filter on
   bool smooth_lines = true; // each field's lines in place, the lines between interpolated (no stair-steps, no bobbing)
+  bool two_core = false;    // each feed decoded on two cores (kp::set_two_core_decode): slower PCs whose one core can't keep up
   bool hd = false;          // HD picture on every feed (Live view's HD button): steady picture, channel filter
   bool sharp_osd = true;    // Sharp OSD (Settings -> Picture): clean colour at sharp edges + still weave (full vertical detail where still)
   bool usb3_recovery = true; // USB 3 recovery (Settings -> Receivers): free a locked-up adapter USB link in place (wsdr::set_usb3_recovery)
@@ -324,6 +345,11 @@ struct LogRing {
   std::deque<std::string> lines;
   uint64_t seq = 0;  // lines ever logged; lines.back() is number seq
 } g_log;
+#ifdef __linux__
+// Linux: the log also in <data folder>/log.txt (the previous run's in log.prev.txt), to read over SSH whether
+// the app runs in its window, from a terminal or as the service. Opened in main() once the data folder is known.
+FILE *g_log_file = nullptr;
+#endif
 
 void log_sink(kp::LogLevel l, const char *line) {
   static const char *tag[] = {"D", "I", "W", "E"};
@@ -331,6 +357,7 @@ void log_sink(kp::LogLevel l, const char *line) {
   g_log.lines.push_back(std::string(tag[static_cast<int>(l)]) + " " + line);
 #ifdef __linux__
   std::fprintf(stderr, "%s %s\n", tag[static_cast<int>(l)], line);  // the service's journal
+  if (g_log_file) std::fprintf(g_log_file, "%s %s\n", tag[static_cast<int>(l)], line), std::fflush(g_log_file);
 #endif
   while (g_log.lines.size() > 500) g_log.lines.pop_front();
   g_log.seq++;
@@ -430,7 +457,7 @@ struct App {
   bool sim_two = false;  // --sim-two-antennas: path B a second video antenna (fading), not a gate antenna
   double sim_snr = 12;   // --sim-snr DB: its mean SNR
   int port = 8090;
-  bool lan = false, devtools = false;
+  bool lan = false, devtools = false, force_headless = false;  // force_headless: Linux --headless
   std::string feed_error;
   std::filesystem::path web_dir;
 } g_app;
@@ -577,7 +604,7 @@ void save_settings() {
   const Settings &s = g_settings;
   std::ostringstream f;
   f << "# AnalogRX settings\nbands=" << s.bands << "\nlan=" << s.lan << "\nguided=" << s.guided << "\nauto_gate=" << s.auto_gate << "\npasses=" << s.passes
-    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nacomb=" << s.acomb << "\nsmooth_lines=" << s.smooth_lines << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
+    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nacomb=" << s.acomb << "\nsmooth_lines=" << s.smooth_lines << "\ntwo_core=" << s.two_core << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
     << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
     << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync
@@ -614,6 +641,8 @@ void load_settings() {
       g_settings.acomb = v == "1";
     } else if (k == "smooth_lines") {
       g_settings.smooth_lines = v == "1";
+    } else if (k == "two_core") {
+      g_settings.two_core = v == "1";
     } else if (k == "hd") {
       g_settings.hd = v == "1";
     } else if (k == "sharp_osd") {
@@ -717,7 +746,7 @@ std::string settings_json() {
   o << "],\"lan\":" << b(s.lan) << ",\"lan_active\":" << b(g_app.lan) << ",\"port\":" << g_feeds.port()
     << ",\"guided\":" << b(s.guided) << ",\"auto_gate\":" << b(s.auto_gate)
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
-    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << b(s.diversity) << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"acomb\":" << b(s.acomb) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
+    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << b(s.diversity) << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"acomb\":" << b(s.acomb) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"two_core\":" << b(s.two_core) << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on)
     << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
@@ -759,6 +788,11 @@ void apply_settings(const std::string &body) {
     s.smooth_lines = jbool(body, "smooth_lines");
     kp::set_smooth_lines(s.smooth_lines);
     KP_LOGI("smooth lines %s", s.smooth_lines ? "on" : "off");
+  }
+  if (jhas(body, "two_core")) {
+    s.two_core = jbool(body, "two_core");
+    kp::set_two_core_decode(s.two_core);
+    KP_LOGI("decoding spread over more cores: %s", s.two_core ? "on" : "off");
   }
   if (jhas(body, "sharp_osd")) {
     s.sharp_osd = jbool(body, "sharp_osd");
@@ -2102,7 +2136,7 @@ std::string state_json() {
 #elif defined(__APPLE__)
     << ",\"platform\":\"mac\""
 #else
-    << ",\"platform\":\"linux\",\"headless\":true"
+    << ",\"platform\":\"linux\",\"headless\":" << (g_headless ? "true" : "false")
 #endif
     << ",\"sim\":" << (g_app.sim ? "true" : "false") << ",\"port\":" << g_feeds.port()
     << ",\"lan\":" << (g_app.lan ? "true" : "false") << ",\"feed_error\":" << q(g_app.feed_error)
@@ -2639,11 +2673,33 @@ int main(int argc_in, char **argv_in) {
     else if (a == L"--lan") g_app.lan = true;
     else if (a == L"--devtools") g_app.devtools = true;
     else if (a == L"-v") kp::set_log_debug(true);
+#ifdef __linux__
+    else if (a == L"--headless") g_app.force_headless = true;
+#endif
   }
+#ifdef __linux__
+  {  // the window on a desktop (a display to show it on); headless on a Pi, as the service, over SSH, or when asked
+    const char *x = std::getenv("DISPLAY"), *wl = std::getenv("WAYLAND_DISPLAY");
+    const bool display = (x && *x) || (wl && *wl);
+#ifdef ARX_LINUX_WINDOW
+    g_headless = g_app.force_headless || !display;
+#else
+    (void)display;
+#endif
+  }
+#endif
 #ifdef _WIN32
   LocalFree(argv);
 #endif
   kp::set_log_sink(log_sink);
+#ifdef __linux__
+  {
+    const auto lf = data_dir() / "log.txt";
+    std::error_code ec;
+    std::filesystem::rename(lf, data_dir() / "log.prev.txt", ec);
+    g_log_file = std::fopen(lf.string().c_str(), "w");
+  }
+#endif
   g_app.web_dir = find_web_dir();
   load_settings();
   KP_LOGI("%s %s %s: data in %s", kProduct, kVersion, g_app.sim ? "(simulated)" : "", narrow(data_dir().wstring()).c_str());
@@ -2662,6 +2718,7 @@ int main(int argc_in, char **argv_in) {
   kp::set_repair(g_settings.repair);
   kp::set_adaptive_comb(g_settings.acomb);
   kp::set_smooth_lines(g_settings.smooth_lines);
+  kp::set_two_core_decode(g_settings.two_core);
   apply_voice_settings();
   if (g_settings.lan || g_settings.node_mode) g_app.lan = true;  // the setting (a feed node always), or --lan for this run
   {
@@ -2669,7 +2726,8 @@ int main(int argc_in, char **argv_in) {
     g_nodes_manual = g_settings.nodes;
   }
 #ifdef __linux__
-  g_app.lan = true;  // headless: the browser on another device is the only way in
+  if (g_headless) g_app.lan = true;  // headless: the browser on another device is the only way in
+  KP_LOGI("Linux: %s", g_headless ? "headless" : "app window");
 #endif
   if (!kRx) {
     // the pilot list, events and results (Play League)
@@ -2777,7 +2835,8 @@ int main(int argc_in, char **argv_in) {
   int rc = 0;
 #ifdef __linux__
   // headless: no window. Run until the service is stopped (SIGTERM) or Ctrl+C (SIGINT), then shut down in order.
-  {
+  // (Also when the window could not start: the UI is still in a browser.)
+  auto run_headless = [] {
     sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIGINT);
@@ -2788,8 +2847,13 @@ int main(int argc_in, char **argv_in) {
     int sig = 0;
     sigwait(&set, &sig);
     KP_LOGI("signal %d: shutting down", sig);
-  }
-#else
+  };
+  if (g_headless) run_headless();
+#endif
+#if !defined(__linux__) || defined(ARX_LINUX_WINDOW)
+#ifdef __linux__
+  else
+#endif
   try {
     webview::webview w(g_app.devtools, nullptr);
     w.set_title(std::string(kProduct) + " " + kVersion + (g_app.sim ? " (simulated adapters)" : ""));
@@ -2802,6 +2866,35 @@ int main(int argc_in, char **argv_in) {
     });
     // the OBS password for scene switching: only the app window can read it (not other devices on the network)
     w.bind("arxObsPassword", [](const std::string &) -> std::string { return q(g_settings.obs_pass); });
+#elif defined(__linux__)
+    // a Linux desktop: WebKitGTK. Ctrl+C in the terminal or SIGTERM (logging out) closes the window, then the
+    // app shuts down in order as on the other systems; closing the window quits.
+    GtkWindow *top = GTK_WINDOW(w.window().value());
+    gtk_window_set_default_size(top, 1440, 900);
+    static std::atomic<webview::webview *> s_w{&w};
+    std::thread([] {
+      sigset_t set;
+      sigemptyset(&set);
+      sigaddset(&set, SIGINT);
+      sigaddset(&set, SIGTERM);
+      int sig = 0;
+      sigwait(&set, &sig);
+      KP_LOGI("signal %d: closing the window", sig);
+      if (webview::webview *p = s_w.load()) p->dispatch([p] { p->terminate(); });
+    }).detach();
+    w.bind("arxFullscreen", [top](const std::string &) -> std::string {
+      static bool on = false;
+      on = !on;
+      if (on) gtk_window_fullscreen(top);
+      else gtk_window_unfullscreen(top);
+      return on ? "true" : "false";
+    });
+    // the OBS password for scene switching: only the app window can read it; settings live on the engine thread
+    w.bind("arxObsPassword", [](const std::string &) -> std::string {
+      std::string p;
+      engine_call([&] { p = g_settings.obs_pass; });
+      return q(p);
+    });
 #else
     void *top = w.window().value();  // the NSWindow
     mac_window_setup(top, kProduct);  // menus (Edit: copy / paste in the page), a sensible minimum size
@@ -2826,9 +2919,15 @@ int main(int argc_in, char **argv_in) {
     });
     w.navigate("http://localhost:" + std::to_string(g_app.port) + "/");
     w.run();
+#ifdef __linux__
+    s_w = nullptr;
+#endif
   } catch (const std::exception &e) {
     KP_LOGE("window: %s", e.what());
-#ifdef _WIN32
+#ifdef __linux__
+    KP_LOGW("no window: running headless, the UI at http://localhost:%d/ in a browser", g_app.port);
+    run_headless();
+#elif defined(_WIN32)
     const std::string msg = std::string("The ") + kProduct + " window could not start (" + e.what() +
                             ").\n\nIt needs the Microsoft Edge WebView2 Runtime, which Windows 11 includes. "
                             "The UI is also at http://localhost:" + std::to_string(g_app.port) + "/ in any browser.";
