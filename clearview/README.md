@@ -45,7 +45,8 @@ The ones left after are before the first lock, in the noisiest signals.
 Install [MSYS2](https://www.msys2.org) (default `C:\msys64`), then double-click `Build-PlayRX.bat` in this folder.
 It updates MSYS2, installs the toolchain, downloads Play RX's release source package (all libraries and Play RX's
 own patches in place), applies the patches from `../patches/kepyur-0009…`, builds, and puts a ready-to-run copy in
-`run\PlayRX.exe`. The log goes to `build-log.txt`. Close any other Play RX first: one program per adapter.
+`run\PlayRX.exe`. The log goes to `build-log.txt`. (It uses the release package rather than a git checkout because
+the wifi-sdr commit the main README pins, 9433c1f, isn't in the public wifi-sdr repository.) Close any other Play RX first: one program per adapter.
 
 ## Bench (Linux / macOS / MSYS2)
 
