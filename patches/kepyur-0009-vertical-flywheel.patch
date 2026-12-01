@@ -1,0 +1,197 @@
+diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
+index ae910eb..17c953d 100644
+--- a/native/dsp/video.cpp
++++ b/native/dsp/video.cpp
+@@ -141,6 +141,10 @@ public:
+     s.lines = lines;
+     s.lines_locked = lines_locked;
+     s.fields = fields_seen;
++    s.field_bad = field_bad;
++    s.vfree = vfree;
++    s.vrephases = vrephases;
++    s.vconfirm = vconfirm;
+     s.frames = frames_out;
+     s.acquisitions = acquisitions;
+     s.losses = losses;
+@@ -352,6 +356,12 @@ private:
+   uint64_t low_start = 0;
+   double T = 0, line_start = -1;
+   uint64_t lines = 0, lines_locked = 0, line_idx = 0, acquisitions = 0, losses = 0;
++  uint64_t field_bad = 0;
++  // PlayRX vertical flywheel (vfield_start)
++  bool vlocked = false;
++  int vgood = 0, vstray = 0;
++  int64_t vlen[2] = {0, 0}, vstray_line = 0;
++  uint64_t vfree = 0, vrephases = 0, vconfirm = 0;
+   uint64_t line_low = 0;
+   std::vector<uint8_t> bad_ring;         // AnalogRX sparkle repair: the front end's click marks, like luma_ring
+   int64_t bad_from = -1;                 // first of the badly hit rows waiting for a good row below
+@@ -446,6 +456,9 @@ private:
+     acq_n = 0;
+     lines = lines_locked = 0;
+     cur_field = -1;
++    vlocked = false;
++    vgood = vstray = 0;
++    vlen[0] = vlen[1] = 0;
+     haveA = haveB = false;
+     recent_n = recent_locked = recent_pos = 0;
+     line_start = -1;
+@@ -1079,13 +1092,66 @@ private:
+   }
+ 
+ 
++  // PlayRX vertical flywheel. Once two fields in a row have come at the standard length, the next field is
++  // expected a known number of lines after the last one (each field's own length, 262/263 NTSC, 312/313 PAL):
++  // a vsync is taken only there (or a line early), and if a fade hides it the field starts on time anyway
++  // with the other field's parity. A vsync anywhere else is noise, unless three of them in a row come one
++  // field apart: then the picture has really moved and the field grid moves onto them.
++  int vfield_start(bool vs_edge, int64_t voff) {  // -1: none; 0/1: start one here (1 = odd); 2: at the pulse
++    // voff: the line the broad pulse began in, relative to this one (-1 when it began half way through the last)
++    const int64_t len = static_cast<int64_t>(line_idx) + (vs_edge ? voff : 0) - field_line0;
++    const int64_t half = std_ == &kPal ? 312 : 262;
++    const bool std_len = len == half || len == half + 1;
++    if (cur_field < 0 || !vlocked) {
++      if (!vs_edge) return -1;
++      if (cur_field >= 0 && std_len) {
++        vlen[cur_field] = len;
++        vgood++;
++      } else {
++        vgood = 0;
++      }
++      // locked: three fields in a row at the standard length, and the two together one frame (525 / 625 lines)
++      if (vgood >= 3 && vlen[0] + vlen[1] == 2 * half + 1) vlocked = true;
++      return 2;
++    }
++    const int64_t exp = vlen[cur_field];
++    if (static_cast<int64_t>(line_idx) - field_line0 >= exp) {  // the field is due: it starts here, the other parity (after B (1) comes the odd one, A)
++      if (vs_edge) vconfirm++;
++      else vfree++;
++      vstray = 0;
++      return cur_field == 1 ? 1 : 0;
++    }
++    if (vs_edge && len > 3) {  // off the grid (the first 3 lines are this field's own vsync block)
++      const int64_t gap = static_cast<int64_t>(line_idx) + voff - vstray_line;
++      vstray = (vstray > 0 && (gap == half || gap == half + 1)) ? vstray + 1 : 1;
++      vstray_line = static_cast<int64_t>(line_idx) + voff;
++      if (vstray >= 3) {  // three in a row, one field apart: the picture has moved
++        vrephases++;
++        vstray = vgood = 0;
++        vlocked = false;
++        vlen[0] = vlen[1] = 0;
++        return 2;
++      }
++    }
++    return -1;
++  }
++
+   void close_line(double next_start) {
+     const bool vs = line_low > 0.5 * T;
+-    if (vs && !prev_line_vsync && line_has_longrun) {
+-      // field start: phase of the broad-pulse start inside this line
+-      double ph = (static_cast<double>(line_longrun_start) - line_start) / T;
+-      ph -= std::floor(ph + 0.25);  // -> [-0.25, 0.75)
+-      const bool odd = std::fabs(ph) < 0.25;
++    const bool vedge = vs && !prev_line_vsync && line_has_longrun;
++    // where the broad pulse began: in this line (odd field: at its start; even field: half way), or half way
++    // through the last one when it only counted as a vsync line here (it was too little of that line in noise)
++    double vph = 0;
++    int64_t voff = 0;
++    if (vedge) {
++      vph = (static_cast<double>(line_longrun_start) - line_start) / T;
++      voff = static_cast<int64_t>(std::floor(vph + 0.25));
++      vph -= static_cast<double>(voff);  // -> [-0.25, 0.75)
++    }
++    const int vstart = vfield_start(vedge, voff);
++    if (vstart >= 0) {
++      bool odd = vstart == 1;
++      if (vstart == 2) odd = std::fabs(vph) < 0.25;  // field start: phase of the broad-pulse start in its line
+       if (cur_field >= 0) denoise_field_end();  // AnalogRX denoise
+       if (cur_field == 0) {
+         haveA = true;
+@@ -1101,8 +1167,13 @@ private:
+         deliver(2, fieldB, fieldA, false);  // AnalogRX: B is the upper field (measured): it goes on the even lines
+         haveA = haveB = false;
+       }
++      {  // bench: a field is 262/263 (NTSC) or 312/313 (PAL) lines
++        const int64_t len = static_cast<int64_t>(line_idx) + (vstart == 2 ? voff : 0) - field_line0;
++        const int64_t half = std_ == &kPal ? 312 : 262;
++        if (cur_field >= 0 && len != half && len != half + 1) field_bad++;
++      }
+       cur_field = odd ? 0 : 1;
+-      field_line0 = static_cast<int64_t>(line_idx);
++      field_line0 = static_cast<int64_t>(line_idx) + (vstart == 2 ? voff : 0);
+       fields_seen++;
+       if (odd) haveB = false;  // a frame is A then B
+     }
+diff --git a/native/dsp/video.h b/native/dsp/video.h
+index ee59e9a..b8178ec 100644
+--- a/native/dsp/video.h
++++ b/native/dsp/video.h
+@@ -52,6 +52,10 @@ struct DecoderStats {
+   float sign = 1, tip = 0, blank = 0;     // levels in MHz of discriminator output
+   uint64_t lines = 0, lines_locked = 0;   // since the last acquisition
+   uint64_t fields = 0, frames = 0;        // since construction
++  uint64_t field_bad = 0;
++  // PlayRX vertical flywheel: fields started on time with no vsync seen (a fade), with one seen, and moves of the
++  // field grid onto a picture that really jumped
++  uint64_t vfree = 0, vconfirm = 0, vrephases = 0;                 // field starts at an unexpected line count (a false or missed vsync)
+   uint64_t acquisitions = 0, losses = 0;  // successful acquisitions, lock losses
+   uint64_t rephases = 0;                  // line grid moved onto a jumped signal without re-acquiring
+   // AnalogRX sparkle repair (set_repair): FM clicks patched over, and badly hit lines kept from the last field
+diff --git a/native/tools/kp_replay.cpp b/native/tools/kp_replay.cpp
+index dd465b8..73739c0 100644
+--- a/native/tools/kp_replay.cpp
++++ b/native/tools/kp_replay.cpp
+@@ -30,6 +30,7 @@ int main(int argc, char **argv) {
+   std::string file;
+   double offset = NAN, start = 0, seconds = 0, cnr = 0, fs = 40e6, mix = 0;
+   bool frames = false, woven = false, as20 = false;
++  double fades = 0, fade_ms = 3, fade_db = 30;
+   for (int i = 1; i < argc; i++) {
+     const std::string k = argv[i];
+     auto v = [&] { return i + 1 < argc ? argv[++i] : (std::fprintf(stderr, "missing value\n"), std::exit(2), ""); };
+@@ -41,6 +42,9 @@ int main(int argc, char **argv) {
+     else if (k == "--mix") mix = std::atof(v());
+     else if (k == "--as20") as20 = true;  // emulate the adapter at 20 MS/s: ~18.4 MHz filter, decimate by 2  // shift the recording by HZ (scanner edge tests)
+     else if (k == "--frames") frames = true;
++    else if (k == "--fades") fades = std::atof(v());      // bench: deep fades per second (random times)
++    else if (k == "--fade-ms") fade_ms = std::atof(v());  // ... each lasting up to this long (uniform 0.2..fade_ms)
++    else if (k == "--fade-db") fade_db = std::atof(v());  // ... and this deep
+     else if (k == "--woven") woven = true;
+     else if (k == "-v") set_log_debug(true);
+     else if (k[0] != '-') file = k;
+@@ -168,6 +172,7 @@ int main(int argc, char **argv) {
+     std::fprintf(stderr, "adding noise: sd %.1f per component (input power %.1f)\n", noise_sd, p);
+   }
+   std::vector<float> dbuf;
++  size_t fade_left = 0;
+   double t_demod = 0, t_decode = 0;
+   size_t done = 0, next_report = static_cast<size_t>(fs);
+   uint64_t last_frames = 0;
+@@ -175,6 +180,14 @@ int main(int argc, char **argv) {
+   while (done < total) {
+     const size_t n = read_block(std::min<size_t>(65536, total - done));
+     if (!n) break;
++    if (fades > 0) {  // bench: deep fades (the signal drops toward the noise floor for a moment)
++      const float g = std::pow(10.f, static_cast<float>(-fade_db / 20));
++      std::uniform_real_distribution<double> ud(0, 1);
++      for (size_t i = 0; i < n; i++) {
++        if (fade_left == 0 && ud(rng) < fades / fs) fade_left = static_cast<size_t>((0.2 + ud(rng) * (fade_ms - 0.2)) * 1e-3 * fs);
++        if (fade_left) { x[i] *= g; fade_left--; }
++      }
++    }
+     if (noise_sd > 0)
+       for (size_t i = 0; i < n; i++) x[i] += cf(noise_sd * nd(rng), noise_sd * nd(rng));
+     const auto ta = std::chrono::steady_clock::now();
+@@ -189,9 +202,9 @@ int main(int argc, char **argv) {
+     if (done >= next_report) {
+       next_report += static_cast<size_t>(fs);
+       const auto s = fe.stats();
+-      std::fprintf(stderr, "t=%5.1fs %s %s lock(recent) %.2f lines %llu/%llu fields %llu frames +%llu acq %llu lost %llu tip %.2f blank %.2f colour %s (burst err %.2f)\n",
++      std::fprintf(stderr, "t=%5.1fs %s %s lock(recent) %.2f lines %llu/%llu fields %llu frames +%llu badfield %llu vfree %llu vrephase %llu acq %llu lost %llu tip %.2f blank %.2f colour %s (burst err %.2f)\n",
+                    done / fs, s.acquiring ? "ACQ " : "LOCK", s.std_name, s.lock_recent, (unsigned long long)s.lines_locked,
+-                   (unsigned long long)s.lines, (unsigned long long)s.fields, (unsigned long long)(s.frames - last_frames),
++                   (unsigned long long)s.lines, (unsigned long long)s.fields, (unsigned long long)(s.frames - last_frames), (unsigned long long)s.field_bad, (unsigned long long)s.vfree, (unsigned long long)s.vrephases,
+                    (unsigned long long)s.acquisitions, (unsigned long long)s.losses, s.tip, s.blank,
+                    s.colour ? "on" : "off", s.burst_err);
+       last_frames = s.frames;
