@@ -94,6 +94,13 @@ Windows 10 or 11, 64-bit, with the Microsoft Edge WebView2 Runtime (part of Wind
 
 Settings, feeds and adapter names are kept in `%APPDATA%\Play RX`. Uninstalling leaves them.
 
+## ClearView-style video fixes (this fork)
+
+This fork adds decoder changes aimed at what an Iftron ClearView receiver does well, as patches in `patches/`
+like Play RX's own. So far: a **vertical flywheel** (`kepyur-0009`) that keeps field timing steady through fades
+and noisy vsyncs, so the picture no longer stutters or jumps when the signal dips. Details, bench results and a
+one-click Windows build (MSYS2 + `clearview/Build-PlayRX.bat`) are in [clearview/README.md](clearview/README.md).
+
 ## Build from source (Windows)
 
 macOS and Linux: the scripts in the guides above build from source for you.
@@ -105,7 +112,7 @@ git clone --recursive https://github.com/scerstt/PlayRX.git && cd PlayRX
 scripts/setup-msys2.sh            # GCC, CMake, Ninja, libusb, webview, NSIS (once)
 scripts/build-libusb.sh           # libusb with WinUSB RAW_IO, needed for 40 MS/s (once; optional at 20 MS/s)
 # kepyur is used unchanged upstream plus the patches in patches/ (see patches/README.md):
-(cd third_party/kepyur && git apply ../../patches/kepyur-000*.patch)
+(cd third_party/kepyur && git apply ../../patches/kepyur-000*.patch)   # 0001 … 0009
 (cd third_party/kepyur/third_party/wifi-sdr && git fetch -q origin && git checkout -q 9433c1f && git apply ../../../../patches/wifi-sdr-000*.patch)
 (cd third_party/kepyur/third_party/wifi-sdr/external/devourer && git apply ../../../../../../patches/devourer-0001-windows-usb.patch)
 (cd third_party/kepyur/third_party/libusb && git apply ../../../../patches/libusb-0001-winusb-raw-io.patch)
