@@ -8,6 +8,7 @@ ClearView receiver does well, kept as patches in `../patches/` like Play RX's ow
 | `kepyur-0009-vertical-flywheel.patch` + `src/radio` | Vertical flywheel: steady field timing through fades and noisy vsyncs; frames dropped cleanly (no rolling, no split picture) when the PC falls behind | Done, bench tested; flight testing |
 | `kepyur-0010-tight-lines-sticky-lock.patch` | Tight line tracking (Settings → Picture, off by default) | Done, bench tested |
 | `kepyur-0010-tight-lines-sticky-lock.patch` | Sticky lock: line and field timing held up to 5 s through a lost picture (Settings → Picture, off by default) | Done, bench tested |
+| `kepyur-0012-avx2-at-run-time.patch` | AVX2 / FMA for everyone whose PC supports it, picked at run time (Settings → Receivers, on) | Done, bench tested |
 | `kepyur-0011-faster-decoding.patch` + build | Lighter decoding and live view: same picture, less CPU (higher frame rate, less latency, longer battery) | Done, bench tested |
 | (next) | Steadier picture levels (brightness) through fades and noise | Planned |
 
@@ -109,9 +110,12 @@ Same picture, less work per second of video:
   checks. Bit-identical.
 - **Sharp OSD (0011).** The brightest / darkest of each pixel's neighbours in a pass of fixed width the compiler
   vectorises. Bit-identical.
-- **Built for this PC (`PLAYRX_NATIVE_CPU`, on in `build-playrx.sh`).** AVX2 / FMA instead of the 20-year-old
-  baseline; the build only runs on CPUs like the one it was built on, so it stays off in normal builds. On Windows the
-  assembler makes AVX stack moves alignment-safe (MinGW GCC bug 54412).
+- **AVX2 / FMA at run time (0012).** The heavy loops (demodulator, filters, colour, line drawing, smooth lines, sharp
+  OSD, denoise) are in the program twice: for any x86-64 CPU, and with AVX2 / FMA. At start-up the decoder checks
+  CPUID for AVX, FMA and AVX2 and XGETBV for the operating system's AVX state; only if all of that is there, and the
+  switch "Faster decoding on newer processors" (Settings → Receivers, on by default) allows it, the AVX2 / FMA loops run.
+  Older CPUs and ARM run the portable loops, bit-identical to before. One installer for everyone. (`PLAYRX_NATIVE_CPU`
+  still builds everything for the build machine's CPU, for whoever wants that.)
 - **Live view JPEGs through libjpeg-turbo on Windows, in every build** (`scripts/setup-msys2.sh` and `build-playrx.sh`
   install `mingw-w64-ucrt-x86_64-libjpeg-turbo`; it is linked in statically, so the installer has nothing more to ship).
   Straight from the decoder's pixels, one compressor per thread, and libjpeg-turbo picks its SIMD code for the CPU it
@@ -125,7 +129,7 @@ Bench, decoder CPU per second of video with Play RX's default picture (smooth li
 |---|---|---|---|
 | Before | 106 ms | 911 ms | 1017 ms |
 | 0011 | 107 ms | 738 ms | 845 ms (-17 %) |
-| 0011 + built for this CPU | 77 ms | 690 ms | 767 ms (-25 %) |
+| 0011 + 0012, AVX2 / FMA picked at run time | 75 ms | 655 ms | 730 ms (-28 %) |
 
 ## Building on Windows
 

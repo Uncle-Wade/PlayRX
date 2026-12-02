@@ -52,7 +52,7 @@ if [ -f $OUT/lib/pkgconfig/libusb-1.0.pc ]; then echo "already built"; else
 fi
 
 step "5/6 build"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLAYRX_NATIVE_CPU=ON  # for this PC (AVX2 / FMA)
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release  # (AVX2 / FMA picked at run time: kepyur-0012)
 cmake --build build --target PlayRX
 
 step "6/6 ready-to-run folder"

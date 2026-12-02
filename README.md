@@ -100,8 +100,8 @@ This fork adds decoder changes aimed at what an Iftron ClearView receiver does w
 like Play RX's own. So far: a **vertical flywheel** (`kepyur-0009`) that keeps field timing steady through fades
 and noisy vsyncs, so the picture no longer stutters or jumps when the signal dips, and drops frames instead of
 rolling when the PC falls behind; and two switches in Settings → Picture (`kepyur-0010`): **Tight line tracking**
-(fewer jagged, torn lines in a weak picture) and **Sticky lock** (timing held up to 5 s through a lost picture); and lighter decoding (`kepyur-0011`, same picture, about a
-quarter less CPU in the ClearView build). Details, bench results and a
+(fewer jagged, torn lines in a weak picture) and **Sticky lock** (timing held up to 5 s through a lost picture); and lighter decoding (`kepyur-0011`, `kepyur-0012`: same picture, about a
+quarter less CPU, with AVX2 / FMA switched on at run time on PCs that support it). Details, bench results and a
 one-click Windows build (MSYS2 + `clearview/Build-PlayRX.bat`) are in [clearview/README.md](clearview/README.md).
 
 ## Build from source (Windows)
@@ -115,7 +115,7 @@ git clone --recursive https://github.com/scerstt/PlayRX.git && cd PlayRX
 scripts/setup-msys2.sh            # GCC, CMake, Ninja, libusb, webview, NSIS (once)
 scripts/build-libusb.sh           # libusb with WinUSB RAW_IO, needed for 40 MS/s (once; optional at 20 MS/s)
 # kepyur is used unchanged upstream plus the patches in patches/ (see patches/README.md):
-(cd third_party/kepyur && git apply ../../patches/kepyur-00*.patch)   # 0001 … 0011
+(cd third_party/kepyur && git apply ../../patches/kepyur-00*.patch)   # 0001 … 0012
 (cd third_party/kepyur/third_party/wifi-sdr && git fetch -q origin && git checkout -q 9433c1f && git apply ../../../../patches/wifi-sdr-000*.patch)
 (cd third_party/kepyur/third_party/wifi-sdr/external/devourer && git apply ../../../../../../patches/devourer-0001-windows-usb.patch)
 (cd third_party/kepyur/third_party/libusb && git apply ../../../../patches/libusb-0001-winusb-raw-io.patch)
