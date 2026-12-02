@@ -1,5 +1,5 @@
 diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
-index ae910eb..125bf64 100644
+index ae910eb..bc07a1f 100644
 --- a/native/dsp/video.cpp
 +++ b/native/dsp/video.cpp
 @@ -141,6 +141,11 @@ public:
@@ -19,7 +19,7 @@ index ae910eb..125bf64 100644
    double T = 0, line_start = -1;
    uint64_t lines = 0, lines_locked = 0, line_idx = 0, acquisitions = 0, losses = 0;
 +  uint64_t field_bad = 0;
-+  // PlayRX vertical flywheel (vfield_start)
++  // AnalogRX vertical flywheel (vfield_start)
 +  bool vlocked = false, vfield_ok = false;
 +  int vgood = 0, vstray = 0;
 +  int64_t vlen[2] = {0, 0}, vstray_line = 0;
@@ -41,12 +41,12 @@ index ae910eb..125bf64 100644
    }
  
  
-+  // PlayRX vertical flywheel. Once two fields in a row have come at the standard length, the next field is
++  // AnalogRX vertical flywheel. Once two fields in a row have come at the standard length, the next field is
 +  // expected a known number of lines after the last one (each field's own length, 262/263 NTSC, 312/313 PAL):
 +  // a vsync is taken only there (or a line early), and if a fade hides it the field starts on time anyway
 +  // with the other field's parity. A vsync anywhere else is noise, unless three of them in a row come one
 +  // field apart: then the picture has really moved and the field grid moves onto them.
-+  // PlayRX: samples were dropped upstream (the PC fell behind): the line count no longer matches the picture,
++  // AnalogRX: samples were dropped upstream (the PC fell behind): the line count no longer matches the picture,
 +  // so the vertical lock goes and the next vsync places the field (FrontEnd::gap, from any thread)
 +  std::atomic<bool> gap_pending{false};
 +
@@ -159,7 +159,7 @@ index ae910eb..125bf64 100644
    _dec->dn_on = p.denoise;
    _dec->ec_on = p.edge_colour;
 diff --git a/native/dsp/video.h b/native/dsp/video.h
-index ee59e9a..6f12ec6 100644
+index ee59e9a..5ccdf0b 100644
 --- a/native/dsp/video.h
 +++ b/native/dsp/video.h
 @@ -52,6 +52,11 @@ struct DecoderStats {
@@ -167,10 +167,10 @@ index ee59e9a..6f12ec6 100644
    uint64_t lines = 0, lines_locked = 0;   // since the last acquisition
    uint64_t fields = 0, frames = 0;        // since construction
 +  uint64_t field_bad = 0;
-+  // PlayRX vertical flywheel: fields started on time with no vsync seen (a fade), with one seen, and moves of the
++  // AnalogRX vertical flywheel: fields started on time with no vsync seen (a fade), with one seen, and moves of the
 +  // field grid onto a picture that really jumped
 +  uint64_t vfree = 0, vconfirm = 0, vrephases = 0;
-+  uint64_t vgaps = 0;  // PlayRX: times FrontEnd::gap() dropped the vertical lock                 // field starts at an unexpected line count (a false or missed vsync)
++  uint64_t vgaps = 0;  // AnalogRX: times FrontEnd::gap() dropped the vertical lock                 // field starts at an unexpected line count (a false or missed vsync)
    uint64_t acquisitions = 0, losses = 0;  // successful acquisitions, lock losses
    uint64_t rephases = 0;                  // line grid moved onto a jumped signal without re-acquiring
    // AnalogRX sparkle repair (set_repair): FM clicks patched over, and badly hit lines kept from the last field
@@ -178,7 +178,7 @@ index ee59e9a..6f12ec6 100644
    // bad (optional, sparkle repair): per output sample, 1 = the carrier's envelope collapsed there (a click)
    void demod(const cf *x, size_t n, std::vector<float> &out, std::vector<uint8_t> *bad = nullptr);
    void decode(const float *d, size_t n, const uint8_t *bad = nullptr);
-+  // PlayRX: samples were dropped before the next decode() (the PC fell behind): the picture's vertical position
++  // AnalogRX: samples were dropped before the next decode() (the PC fell behind): the picture's vertical position
 +  // is found again from the next vsync instead of being kept on a line count that no longer matches
 +  void gap();
    DecoderStats stats() const;

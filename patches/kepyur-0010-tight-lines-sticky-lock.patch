@@ -1,5 +1,5 @@
 diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
-index 125bf64..174b04f 100644
+index bc07a1f..6688999 100644
 --- a/native/dsp/video.cpp
 +++ b/native/dsp/video.cpp
 @@ -3,6 +3,7 @@
@@ -24,7 +24,7 @@ index 125bf64..174b04f 100644
        low = true;
        low_start = now;
        longrun = false;
-+      {  // PlayRX tight lines: where between the last sample and this one the level crossed the threshold
++      {  // AnalogRX tight lines: where between the last sample and this one the level crossed the threshold
 +        const float wp = sign * m_ring[(now - 1) & ring_mask];
 +        low_start_f = wp > w ? static_cast<double>(now) - static_cast<double>((thr - w) / (wp - w)) : static_cast<double>(now);
 +      }
@@ -45,7 +45,7 @@ index 125bf64..174b04f 100644
      if (line_start >= 0 && now > line_start + T * 1.08) {
        const double ls = line_start;
        miss_run++;
-+      if (miss_run >= 8) hsteady = 0;  // PlayRX tight lines: lost the run: wide tracking again
++      if (miss_run >= 8) hsteady = 0;  // AnalogRX tight lines: lost the run: wide tracking again
        count_line(false);
        render_line(ls, false);
        close_line(ls + T);
@@ -53,7 +53,7 @@ index 125bf64..174b04f 100644
    float dn_noise = 3.f, dn_cnoise = 8.f, dn_still = 0;
    bool low = false, longrun = false;
    uint64_t low_start = 0;
-+  double low_start_f = 0;  // PlayRX tight lines: the falling edge between samples
++  double low_start_f = 0;  // AnalogRX tight lines: the falling edge between samples
    double T = 0, line_start = -1;
    uint64_t lines = 0, lines_locked = 0, line_idx = 0, acquisitions = 0, losses = 0;
    uint64_t field_bad = 0;
@@ -61,7 +61,7 @@ index 125bf64..174b04f 100644
    }
  
    void count_line(bool locked) {
-+    if (gap_grace > 0) {  // PlayRX: just after dropped samples: not the signal's fault
++    if (gap_grace > 0) {  // AnalogRX: just after dropped samples: not the signal's fault
 +      gap_grace--;
 +      if (!locked) return;
 +    }
@@ -72,7 +72,7 @@ index 125bf64..174b04f 100644
  
    // kepyur: lost when fewer than 40 % of the last ~2 fields' lines found their hsync (a healthy picture
    // locks ~90 %: only the vertical interval freewheels). The spike used the ratio since acquisition.
-+  // PlayRX sticky lock (set_sticky_lock): a camera's line and field timing don't change while it is out of
++  // AnalogRX sticky lock (set_sticky_lock): a camera's line and field timing don't change while it is out of
 +  // reach, so on losing the picture (a dropout, a deep fade, a wall) the line and field grids keep running for up
 +  // to 5 s instead of starting over. The snow is drawn on the grid; when the picture comes back it is already in
 +  // place (an hsync re-phase or vsync re-phase if it moved), with no acquisition pause. Only after a picture that
@@ -138,7 +138,7 @@ index 125bf64..174b04f 100644
    }
  
 -  void on_hsync(double edge) {
-+  // PlayRX tight lines (set_tight_lines): once 32 lines in a row have found their hsync close to where it was
++  // AnalogRX tight lines (set_tight_lines): once 32 lines in a row have found their hsync close to where it was
 +  // predicted, the line grid is held tighter, the way a TV's line flywheel is: an hsync is taken only within
 +  // +-2 % of a line of the prediction (it was +-8 %), it must be about the right width, its edge is placed
 +  // between samples, and it moves the line start 15 % of the way (it was 60 %). A noise pulse or a ragged
@@ -180,7 +180,7 @@ index 125bf64..174b04f 100644
  void set_smooth_lines(bool on) { g_smooth = on; }
  bool smooth_lines_on() { return g_smooth.load(std::memory_order_relaxed); }
  
-+// ---- PlayRX: tight lines and sticky lock switches (every decoder in the process)
++// ---- AnalogRX: tight lines and sticky lock switches (every decoder in the process)
 +namespace {
 +std::atomic<bool> g_tight{false}, g_sticky{false};
 +}
@@ -193,17 +193,17 @@ index 125bf64..174b04f 100644
  namespace {
  std::atomic<bool> g_two_core{false};
 diff --git a/native/dsp/video.h b/native/dsp/video.h
-index 6f12ec6..f65b9a1 100644
+index 5ccdf0b..29911c0 100644
 --- a/native/dsp/video.h
 +++ b/native/dsp/video.h
 @@ -56,7 +56,9 @@ struct DecoderStats {
-   // PlayRX vertical flywheel: fields started on time with no vsync seen (a fade), with one seen, and moves of the
+   // AnalogRX vertical flywheel: fields started on time with no vsync seen (a fade), with one seen, and moves of the
    // field grid onto a picture that really jumped
    uint64_t vfree = 0, vconfirm = 0, vrephases = 0;
--  uint64_t vgaps = 0;  // PlayRX: times FrontEnd::gap() dropped the vertical lock                 // field starts at an unexpected line count (a false or missed vsync)
-+  uint64_t vgaps = 0;  // PlayRX: times FrontEnd::gap() dropped the vertical lock
-+  uint64_t tight_lines = 0;  // PlayRX tight lines: lines drawn under tight tracking
-+  uint64_t holds = 0, holds_back = 0;  // PlayRX sticky lock: times the lock was held through a loss; ... and the picture came back                 // field starts at an unexpected line count (a false or missed vsync)
+-  uint64_t vgaps = 0;  // AnalogRX: times FrontEnd::gap() dropped the vertical lock                 // field starts at an unexpected line count (a false or missed vsync)
++  uint64_t vgaps = 0;  // AnalogRX: times FrontEnd::gap() dropped the vertical lock
++  uint64_t tight_lines = 0;  // AnalogRX tight lines: lines drawn under tight tracking
++  uint64_t holds = 0, holds_back = 0;  // AnalogRX sticky lock: times the lock was held through a loss; ... and the picture came back                 // field starts at an unexpected line count (a false or missed vsync)
    uint64_t acquisitions = 0, losses = 0;  // successful acquisitions, lock losses
    uint64_t rephases = 0;                  // line grid moved onto a jumped signal without re-acquiring
    // AnalogRX sparkle repair (set_repair): FM clicks patched over, and badly hit lines kept from the last field
@@ -211,14 +211,14 @@ index 6f12ec6..f65b9a1 100644
  void set_smooth_lines(bool on);
  bool smooth_lines_on();
  
-+// PlayRX tight lines, for every decoder in the process (takes effect at once). Once the line timing has held
++// AnalogRX tight lines, for every decoder in the process (takes effect at once). Once the line timing has held
 +// steady for a few dozen lines, each line follows its hsync only a quarter of the way, only from a pulse close to
 +// where it is due and of about the right width, with the edge placed between samples: fewer jagged and torn
 +// lines in a weak picture. Back to the normal tracking at once whenever the lines are lost.
 +void set_tight_lines(bool on);
 +bool tight_lines_on();
 +
-+// PlayRX sticky lock, for every decoder in the process. On losing the picture, the line and field timing keep
++// AnalogRX sticky lock, for every decoder in the process. On losing the picture, the line and field timing keep
 +// running for up to 5 s instead of starting over, so when the picture comes back it is already in place.
 +void set_sticky_lock(bool on);
 +bool sticky_lock_on();
@@ -227,7 +227,7 @@ index 6f12ec6..f65b9a1 100644
  // decoding is the per-sample filters (sync, brightness, comb, adaptive comb) and then everything that follows them
  // (colour, line sync, drawing the lines, building the pictures). On: the filters stay on the decode() caller's
 diff --git a/native/tools/kp_replay.cpp b/native/tools/kp_replay.cpp
-index e67311e..cf63f9e 100644
+index e67311e..ba23138 100644
 --- a/native/tools/kp_replay.cpp
 +++ b/native/tools/kp_replay.cpp
 @@ -30,7 +30,8 @@ int main(int argc, char **argv) {
@@ -244,8 +244,8 @@ index e67311e..cf63f9e 100644
      else if (k == "--mix") mix = std::atof(v());
      else if (k == "--as20") as20 = true;  // emulate the adapter at 20 MS/s: ~18.4 MHz filter, decimate by 2  // shift the recording by HZ (scanner edge tests)
      else if (k == "--frames") frames = true;
-+    else if (k == "--tight") kp::set_tight_lines(true);       // PlayRX tight lines on
-+    else if (k == "--sticky") kp::set_sticky_lock(true);      // PlayRX sticky lock on
++    else if (k == "--tight") kp::set_tight_lines(true);       // AnalogRX tight lines on
++    else if (k == "--sticky") kp::set_sticky_lock(true);      // AnalogRX sticky lock on
 +    else if (k == "--dropout-every") dropout_every = std::atof(v());  // bench: the signal goes entirely, every S s (from 1 s)
 +    else if (k == "--dropout-ms") dropout_ms = std::atof(v());        // ... for this long
      else if (k == "--drops") drops = std::atof(v());       // bench: times per second a burst of blocks is lost (PC behind)

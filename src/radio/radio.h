@@ -164,7 +164,7 @@ private:
     std::vector<float> d;
     std::vector<uint8_t> bad;  // sparkle repair marks (empty when it is off)
     double t_s = 0;            // when its bank arrived from USB (steady clock, s)
-    bool gap = false;          // ClearView: samples were lost just before this block (decoder: FrontEnd::gap)
+    bool gap = false;          // samples were lost just before this block (decoder: FrontEnd::gap)
   };
   std::thread _decoder;
   std::mutex _dqm;
@@ -192,7 +192,7 @@ private:
   size_t _step = 0;
   int _settle = 0;
   uint64_t _cap_last_seq = 0;
-  uint64_t _dsp_last_seq = 0;  // ClearView: the last bank demodulated, to spot banks lost before it
+  uint64_t _dsp_last_seq = 0;  // the last bank demodulated, to spot banks lost before it
   bool _dgap = false;          // ... and a gap the next decode block must carry (one dropped from the decode queue)
   std::vector<std::complex<int16_t>> _cap;
   size_t _cap_need = 0;

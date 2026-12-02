@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Play RX with the ClearView-style patches (kepyur-0009+), in an MSYS2 UCRT64 shell.
+# Builds Play RX from this checkout (with the decoder patches in patches/), in an MSYS2 UCRT64 shell.
 # Run by Build-PlayRX.bat. Uses Play RX's release source package for the libraries (with Play RX's own patches
 # already in place), this checkout's Play RX code (src, web), and our decoder patches from ../patches. Result: run\PlayRX.exe next to this script (no installer needed).
 set -euo pipefail

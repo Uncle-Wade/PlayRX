@@ -267,8 +267,8 @@ struct Settings {
   bool hd = false;          // HD picture on every feed (Live view's HD button): steady picture, channel filter
   bool sharp_osd = true;    // Sharp OSD (Settings -> Picture): clean colour at sharp edges + still weave (full vertical detail where still)
   bool simd = true;         // AVX2 / FMA decoding where this PC certainly supports it (kp::set_simd; kp::simd_supported)
-  bool tight_lines = false; // ClearView: tight horizontal tracking once the line timing is steady (kp::set_tight_lines)
-  bool sticky_lock = false; // ClearView: keep the line / field timing up to 5 s through a lost picture (kp::set_sticky_lock)
+  bool tight_lines = false; // tight horizontal tracking once the line timing is steady (kp::set_tight_lines)
+  bool sticky_lock = false; // keep the line / field timing up to 5 s through a lost picture (kp::set_sticky_lock)
   bool usb3_recovery = true; // USB 3 recovery (Settings -> Receivers): free a locked-up adapter USB link in place (wsdr::set_usb3_recovery)
   // a race without a heat loaded (Start race on whoever is in the slots): its format
   std::string quick_mode = "laps";  // laps (first to N, the default) | practice | timed | best3

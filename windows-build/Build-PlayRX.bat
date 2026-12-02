@@ -1,5 +1,5 @@
 @echo off
-rem Builds Play RX with the ClearView-style patches. Needs MSYS2 in C:\msys64.
+rem Builds Play RX from this checkout. Needs MSYS2 in C:\msys64.
 cd /d "%~dp0"
 if not exist C:\msys64\msys2_shell.cmd (echo MSYS2 not found in C:\msys64 & pause & exit /b 1)
 echo Updating MSYS2 (pass 1 of 2)...

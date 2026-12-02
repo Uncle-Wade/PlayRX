@@ -1,5 +1,5 @@
 diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
-index 174b04f..d1c79f3 100644
+index 6688999..0085ada 100644
 --- a/native/dsp/video.cpp
 +++ b/native/dsp/video.cpp
 @@ -177,7 +177,12 @@ public:
@@ -9,7 +9,7 @@ index 174b04f..d1c79f3 100644
 -  inline void filter(float d, uint8_t bad) {
 +  inline void filter(float d, uint8_t bad) { filter_block(&d, &bad, 1); }
 +
-+  // PlayRX: the filter half over a run of samples. The same arithmetic as one sample at a time, but the filters'
++  // AnalogRX: the filter half over a run of samples. The same arithmetic as one sample at a time, but the filters'
 +  // state is held in locals for the run: the compiler then keeps it in registers (written through members, every
 +  // store to a picture ring might have changed it, so each filter reloaded and stored its state every sample).
 +  inline void filter_block(const float *din, const uint8_t *bad, size_t cnt) {
@@ -139,7 +139,7 @@ index 174b04f..d1c79f3 100644
 +    track_core();
 +  }
 +
-+  // PlayRX: the colour mixing for samples n .. n + cnt - 1, ahead of track_core() (which only reads chroma of samples
++  // AnalogRX: the colour mixing for samples n .. n + cnt - 1, ahead of track_core() (which only reads chroma of samples
 +  // it has passed), in a loop of its own with the oscillator and the four filters in locals (registers).
 +  inline void colour_block(size_t cnt) {
 +    if (!o.colour) return;
@@ -162,7 +162,7 @@ index 174b04f..d1c79f3 100644
 +    lo = l;
 +  }
 +
-+  // PlayRX: one thread, a run of samples: the filters over the run, the colour over it, then the line tracking
++  // AnalogRX: one thread, a run of samples: the filters over the run, the colour over it, then the line tracking
 +  // sample by sample (the filters at most a run ahead, as in two-core decoding at most a chunk ahead)
 +  inline void decode_block(const float *d, const uint8_t *bad, size_t cnt) {
 +    a_T = T;
@@ -183,7 +183,7 @@ index 174b04f..d1c79f3 100644
    void edge_colour_row(uint32_t *row, bool up) {
      constexpr int R = 4;
      const int W = o.width;
-+    // PlayRX: each pixel's brightest and darkest neighbours first, in loops of a fixed width the compiler vectorises
++    // AnalogRX: each pixel's brightest and darkest neighbours first, in loops of a fixed width the compiler vectorises
 +    // (min and max are exact: the same picture), then the colour faded only where they span enough
 +    thread_local std::vector<float> lov, hiv;
 +    lov.resize(W);
@@ -226,7 +226,7 @@ index 174b04f..d1c79f3 100644
      const size_t rowb = static_cast<size_t>(W) * 4;
      for (int r = 0; r < A; r++) std::memcpy(out + (2 * r + (upper ? 0 : 1)) * rowb, f + r * rowb, rowb);
 -    auto lum = [](const uint8_t *px) { return px[0] + 2 * px[1] + px[2]; };
-+    // PlayRX: each field row's brightness worked out once (it was worked out again for each of the 5 directions of
++    // AnalogRX: each field row's brightness worked out once (it was worked out again for each of the 5 directions of
 +    // every pixel on the two lines around it), the motion of the three rows around each output line combined once,
 +    // and the middle of each line without the edge checks. The same integers: the same picture.
 +    thread_local std::vector<int16_t> lumv;
@@ -321,7 +321,7 @@ index 174b04f..d1c79f3 100644
        {
          std::lock_guard<std::mutex> l(tm);
 diff --git a/native/tools/kp_replay.cpp b/native/tools/kp_replay.cpp
-index cf63f9e..7229060 100644
+index ba23138..945fe72 100644
 --- a/native/tools/kp_replay.cpp
 +++ b/native/tools/kp_replay.cpp
 @@ -32,7 +32,7 @@ int main(int argc, char **argv) {
@@ -339,8 +339,8 @@ index cf63f9e..7229060 100644
      else if (k == "--frames") frames = true;
 +    else if (k == "--two-core") kp::set_two_core_decode(true);
 +    else if (k == "--app") app = true;  // Play RX's default picture: smooth lines, clean OSD edges, sharp OSD  // AnalogRX two-core decoding
-     else if (k == "--tight") kp::set_tight_lines(true);       // PlayRX tight lines on
-     else if (k == "--sticky") kp::set_sticky_lock(true);      // PlayRX sticky lock on
+     else if (k == "--tight") kp::set_tight_lines(true);       // AnalogRX tight lines on
+     else if (k == "--sticky") kp::set_sticky_lock(true);      // AnalogRX sticky lock on
      else if (k == "--dropout-every") dropout_every = std::atof(v());  // bench: the signal goes entirely, every S s (from 1 s)
 @@ -167,6 +169,13 @@ int main(int argc, char **argv) {
      fh = fr.height;

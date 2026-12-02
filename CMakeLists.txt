@@ -65,20 +65,23 @@ endif()
 # kepyur's native code (with patches/ applied): the video decoder + scanner DSP (kepyur_dsp) and wifi-sdr +
 # devourer + libusb (wsdrcore)
 # The decoder's heavy loops are in every build twice and AVX2 / FMA is picked at run time where the CPU and OS support
-# it (kepyur-0012), so normal builds are already fast on newer PCs and safe on older ones. PLAYRX_NATIVE_CPU=ON goes
-# further and compiles everything for the CPU it is built on: off by default, because such a build only runs on CPUs
-# like that one. On Windows, MinGW's GCC doesn't keep the stack 32-byte aligned for AVX spills (GCC bug 54412): the
-# assembler is told to make those moves unaligned-safe (this also covers the run-time AVX2 loops).
+# it (kepyur-0012), so normal builds are fast on newer PCs and safe on older ones. PLAYRX_NATIVE_CPU=ON goes further and
+# compiles everything for the CPU it is built on: off by default, because such a build only runs on CPUs like that one.
 option(PLAYRX_NATIVE_CPU "Build for this computer's CPU (AVX2/FMA): faster, not portable" OFF)
 if(PLAYRX_NATIVE_CPU)
   add_compile_options(-march=native)
-  if(WIN32)
-    add_compile_options(-Wa,-muse-unaligned-vector-move)
-  endif()
   message(STATUS "Play RX: built for this CPU (-march=native)")
 endif()
-if(WIN32 AND NOT PLAYRX_NATIVE_CPU)
-  add_compile_options(-Wa,-muse-unaligned-vector-move)  # (the run-time AVX2 / FMA loops: GCC bug 54412)
+# Windows: MinGW's GCC doesn't keep the stack 32-byte aligned for AVX spills (GCC bug 54412), which the AVX2 loops can
+# need; the assembler (binutils 2.38+) can make those moves unaligned-safe. Only where the toolchain takes the flag.
+if(WIN32)
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("-Wa,-muse-unaligned-vector-move" PLAYRX_HAS_UNALIGNED_VMOVE)
+  if(PLAYRX_HAS_UNALIGNED_VMOVE)
+    add_compile_options(-Wa,-muse-unaligned-vector-move)
+  else()
+    message(WARNING "Play RX: binutils without -muse-unaligned-vector-move (needs 2.38+): update MSYS2 for the AVX2 loops' stack safety")
+  endif()
 endif()
 add_subdirectory(third_party/kepyur/native kepyur)
 if(WIN32)
