@@ -10,7 +10,8 @@ step() { echo; echo "=== $* ==="; }
 step "1/6 compiler and tools (pacman)"
 pacman -S --needed --noconfirm git make vim diffutils patch autoconf automake libtool \
   mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
-  mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-webview
+  mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-webview \
+  mingw-w64-ucrt-x86_64-libjpeg-turbo
 
 step "2/6 Play RX $VER source package"
 TGZ="$HERE/playrx-source-$VER.tar.gz"
@@ -51,7 +52,7 @@ if [ -f $OUT/lib/pkgconfig/libusb-1.0.pc ]; then echo "already built"; else
 fi
 
 step "5/6 build"
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLAYRX_NATIVE_CPU=ON  # for this PC (AVX2 / FMA)
 cmake --build build --target PlayRX
 
 step "6/6 ready-to-run folder"

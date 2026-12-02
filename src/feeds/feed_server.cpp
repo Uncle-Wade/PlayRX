@@ -7,6 +7,9 @@
 #include <bcrypt.h>
 #include <fcntl.h>
 #include <io.h>
+#ifdef PLAYRX_TURBOJPEG
+#include <turbojpeg.h>  // ClearView build: libjpeg-turbo for the live view (CMakeLists: when MSYS2 has it)
+#endif
 #elif defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
 #include <turbojpeg.h>
@@ -86,8 +89,8 @@ int slot_from(const std::string &path, const char *prefix) {
 
 }  // namespace
 
-#ifndef _WIN32
-// macOS: libjpeg-turbo straight from the decoder's BGRX (one compressor per thread)
+#if !defined(_WIN32) || defined(PLAYRX_TURBOJPEG)
+// macOS, Linux (and the ClearView build on Windows): libjpeg-turbo straight from the decoder's BGRX (one compressor per thread)
 bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out) {
   if (w <= 0 || h <= 0) return false;
   thread_local tjhandle tj = tjInitCompress();

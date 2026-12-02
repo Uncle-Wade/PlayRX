@@ -8,6 +8,7 @@ ClearView receiver does well, kept as patches in `../patches/` like Play RX's ow
 | `kepyur-0009-vertical-flywheel.patch` + `src/radio` | Vertical flywheel: steady field timing through fades and noisy vsyncs; frames dropped cleanly (no rolling, no split picture) when the PC falls behind | Done, bench tested; flight testing |
 | `kepyur-0010-tight-lines-sticky-lock.patch` | Tight line tracking (Settings → Picture, off by default) | Done, bench tested |
 | `kepyur-0010-tight-lines-sticky-lock.patch` | Sticky lock: line and field timing held up to 5 s through a lost picture (Settings → Picture, off by default) | Done, bench tested |
+| `kepyur-0011-faster-decoding.patch` + build | Lighter decoding and live view: same picture, less CPU (higher frame rate, less latency, longer battery) | Done, bench tested |
 | (next) | Steadier picture levels (brightness) through fades and noise | Planned |
 
 ## Vertical flywheel (0009)
@@ -94,6 +95,35 @@ each gap, switches on or off), so heavy drops can't make the decoder think the s
 gap also drops tight tracking back to normal until the lines are found again, and the sticky hold's 5 s also ends on
 wall time. Bench with both switches on, 30 bursts of drops per second: 0 frames at the wrong height, no loss, no
 re-acquire.
+
+## Lighter decoding (0011, and the Windows build)
+
+Same picture, less work per second of video:
+
+- **Filters in runs (0011).** The per-sample filters (sync, brightness, comb, adaptive comb) and the colour mixing now
+  run over a run of samples with their state in locals; through members, every store to a picture ring might have
+  changed that state, so each filter reloaded and stored it every sample. Within 1-2 levels of the old picture (the
+  comb's line delay is now taken per 256 samples instead of per sample).
+- **Smooth lines (0011).** Each field row's brightness is worked out once instead of five times for every pixel on the
+  two lines around it, the motion of the three rows around a line once, and the middle of each line without edge
+  checks. Bit-identical.
+- **Sharp OSD (0011).** The brightest / darkest of each pixel's neighbours in a pass of fixed width the compiler
+  vectorises. Bit-identical.
+- **Built for this PC (`PLAYRX_NATIVE_CPU`, on in `build-playrx.sh`).** AVX2 / FMA instead of the 20-year-old
+  baseline; the build only runs on CPUs like the one it was built on, so it stays off in normal builds. On Windows the
+  assembler makes AVX stack moves alignment-safe (MinGW GCC bug 54412).
+- **Live view JPEGs through libjpeg-turbo on Windows** (when MSYS2 has `mingw-w64-ucrt-x86_64-libjpeg-turbo`, which
+  `build-playrx.sh` installs): straight from the decoder's pixels, SIMD, one compressor per thread. WIC built a new
+  encoder and converted every picture to 24-bit first.
+
+Bench, decoder CPU per second of video with Play RX's default picture (smooth lines, clean OSD edges, sharp OSD;
+`kp_replay --app`, one core of the test machine):
+
+| | Demod | Decode | Total |
+|---|---|---|---|
+| Before | 106 ms | 911 ms | 1017 ms |
+| 0011 | 107 ms | 738 ms | 845 ms (-17 %) |
+| 0011 + built for this CPU | 77 ms | 690 ms | 767 ms (-25 %) |
 
 ## Building on Windows
 

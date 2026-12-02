@@ -64,6 +64,19 @@ endif()
 
 # kepyur's native code (with patches/ applied): the video decoder + scanner DSP (kepyur_dsp) and wifi-sdr +
 # devourer + libusb (wsdrcore)
+# ClearView build: PLAYRX_NATIVE_CPU=ON compiles everything for the CPU it is built on (AVX2 / FMA on most PCs from the
+# last ten years): the decoder ~30 % lighter. Off by default, because such a build only runs on CPUs like the one it
+# was built on (clearview/build-playrx.sh, which builds for the PC it runs on, turns it on). On Windows, MinGW's GCC
+# doesn't keep the stack 32-byte aligned for AVX spills (GCC bug 54412): the assembler is told to make those moves
+# unaligned-safe.
+option(PLAYRX_NATIVE_CPU "Build for this computer's CPU (AVX2/FMA): faster, not portable" OFF)
+if(PLAYRX_NATIVE_CPU)
+  add_compile_options(-march=native)
+  if(WIN32)
+    add_compile_options(-Wa,-muse-unaligned-vector-move)
+  endif()
+  message(STATUS "Play RX: built for this CPU (-march=native)")
+endif()
 add_subdirectory(third_party/kepyur/native kepyur)
 if(WIN32)
   foreach(t kepyur_radio kp_sim)
@@ -106,7 +119,23 @@ if(WIN32)
   target_compile_definitions(PlayRX_sim PRIVATE ANALOGRX_SIM)
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")
 
+  # ClearView build: the live view's JPEGs through libjpeg-turbo when MSYS2 has it (mingw-w64-ucrt-x86_64-libjpeg-turbo):
+  # several times faster than WIC per picture, straight from the decoder's BGRX. Without it: WIC, as before.
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(TURBOJPEG QUIET IMPORTED_TARGET libturbojpeg)
+  endif()
   get_filename_component(_mingw_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  if(TURBOJPEG_FOUND)
+    message(STATUS "Play RX: live view JPEGs through libjpeg-turbo")
+    foreach(t PlayRX PlayRX_sim)
+      target_link_libraries(${t} PRIVATE PkgConfig::TURBOJPEG)
+      target_compile_definitions(${t} PRIVATE PLAYRX_TURBOJPEG)
+      if(EXISTS "${_mingw_bin}/libturbojpeg.dll")
+        add_custom_command(TARGET ${t} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_mingw_bin}/libturbojpeg.dll" "$<TARGET_FILE_DIR:${t}>")
+      endif()
+    endforeach()
+  endif()
   foreach(t PlayRX PlayRX_sim)
     target_compile_definitions(${t} PRIVATE ARX_EDITION_RX)
     target_include_directories(${t} BEFORE PRIVATE ${COMPAT_DIR} ${APP_INCLUDES})
