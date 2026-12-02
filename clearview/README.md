@@ -6,8 +6,8 @@ ClearView receiver does well, kept as patches in `../patches/` like Play RX's ow
 | Patch | What | Status |
 |---|---|---|
 | `kepyur-0009-vertical-flywheel.patch` + `src/radio` | Vertical flywheel: steady field timing through fades and noisy vsyncs; frames dropped cleanly (no rolling, no split picture) when the PC falls behind | Done, bench tested; flight testing |
-| (next) | Tighter horizontal line tracking (fewer jaggies / torn lines in noise) | Planned |
-| (next) | Sticky lock: hold timing for ~5 s through a dropout instead of re-acquiring | Planned |
+| `kepyur-0010-tight-lines-sticky-lock.patch` | Tight line tracking (Settings → Picture, off by default) | Done, bench tested |
+| `kepyur-0010-tight-lines-sticky-lock.patch` | Sticky lock: line and field timing held up to 5 s through a lost picture (Settings → Picture, off by default) | Done, bench tested |
 | (next) | Steadier picture levels (brightness) through fades and noise | Planned |
 
 ## Vertical flywheel (0009)
@@ -62,6 +62,38 @@ picture sits at the wrong height (row-profile match against a clean decode):
 
 (`kp_replay --drops N --drop-gap`; without `--drop-gap` the off-grid fix alone gets the picture back within 3 to
 6 frames of each burst.)
+
+## Tight line tracking and sticky lock (0010, both switches in Settings → Picture)
+
+**Tight line tracking.** The line grid normally takes any hsync within +-8 % of a line of where it is due and moves
+the line start 60 % of the way to it, so a noise pulse or a ragged edge in a weak picture shifts that line sideways
+(jaggies, torn lines). With the switch on, once 32 lines in a row have found their hsync close to the prediction,
+an hsync is taken only within +-2 % of the prediction and at about the right width (3.6 to 5.9 us), its edge is
+placed between samples, and it moves the line start 15 % of the way. Any break (8 lines in a row with no hsync,
+a re-phase, a gap, a re-acquire) goes straight back to the normal tracking.
+
+Bench, spread of the bar edges from row to row (robust sigma, px; 0.45 px on a clean signal):
+
+| Signal | Normal | Tight |
+|---|---|---|
+| 12 dB CNR | 0.88 | 0.17 |
+| 9 dB CNR | 1.09 | 0.44 |
+| 7 dB CNR | 1.61 | 1.38 |
+| 20 dB, 30 fades/s up to 3 ms | 0.47 | 0.08 |
+
+**Sticky lock.** Losing the picture (fewer than 40 % of two fields' lines finding their hsync) normally starts a new
+acquisition: 60 ms of samples, then a vsync, with nothing new on screen meanwhile. With the switch on, after a picture
+that was properly held (80 % of lines locked), the line and field grids keep running for up to 5 s (picture time or
+wall time, whichever ends first): snow on the grid, then the picture back in place the moment the signal returns.
+No picture by then: a normal re-acquire.
+
+Bench, 6 s, the signal gone for 300 ms every 2 s: normal 293 good frames, 3 re-acquires; sticky 304, none.
+
+**When the PC falls behind.** Lines lost to dropped samples no longer count against the lock (for 32 lines after
+each gap, switches on or off), so heavy drops can't make the decoder think the signal is gone and re-acquire; the
+gap also drops tight tracking back to normal until the lines are found again, and the sticky hold's 5 s also ends on
+wall time. Bench with both switches on, 30 bursts of drops per second: 0 frames at the wrong height, no loss, no
+re-acquire.
 
 ## Building on Windows
 
