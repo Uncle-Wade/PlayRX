@@ -694,6 +694,13 @@ views.settings = (el, arg) => {
         <span class="mono">decode</span> near 100%. The same picture, a fraction of a millisecond later. On a fast PC it makes
         no difference. Applies straight away.</div></div>
         <input type="checkbox" class="switch" data-s="two_core"></div>
+      <div class="setting"><div><div class="setting-t">Faster decoding on newer processors (AVX2 / FMA)</div>
+        <div class="setting-d">Play RX carries its heaviest picture work twice: once for any PC, once using the AVX2 and FMA
+        instructions of most processors from the last ten years. The faster one runs only when the processor and Windows both
+        report they support it, so it is safe to leave on. Same picture, roughly a tenth less work, a third less for the
+        radio part. <b>${S.settings?.simd_ok ? 'This PC supports it.' : 'This PC does not support it: the normal version runs either way.'}</b>
+        Applies straight away.</div></div>
+        <input type="checkbox" class="switch" data-s="simd"></div>
       <div class="setting" id="usbcheck-row"><div style="flex:1"><div class="setting-t">USB check</div>
         <div class="setting-d">Watches every open adapter for 20 s and reports how much of its stream arrives, the USB controller
         it is plugged into, and whether the PC is on battery. Nothing is interrupted: it measures the adapters

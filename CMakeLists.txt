@@ -64,6 +64,25 @@ endif()
 
 # kepyur's native code (with patches/ applied): the video decoder + scanner DSP (kepyur_dsp) and wifi-sdr +
 # devourer + libusb (wsdrcore)
+# The decoder's heavy loops are in every build twice and AVX2 / FMA is picked at run time where the CPU and OS support
+# it (kepyur-0012), so normal builds are fast on newer PCs and safe on older ones. PLAYRX_NATIVE_CPU=ON goes further and
+# compiles everything for the CPU it is built on: off by default, because such a build only runs on CPUs like that one.
+option(PLAYRX_NATIVE_CPU "Build for this computer's CPU (AVX2/FMA): faster, not portable" OFF)
+if(PLAYRX_NATIVE_CPU)
+  add_compile_options(-march=native)
+  message(STATUS "Play RX: built for this CPU (-march=native)")
+endif()
+# Windows: MinGW's GCC doesn't keep the stack 32-byte aligned for AVX spills (GCC bug 54412), which the AVX2 loops can
+# need; the assembler (binutils 2.38+) can make those moves unaligned-safe. Only where the toolchain takes the flag.
+if(WIN32)
+  include(CheckCXXCompilerFlag)
+  check_cxx_compiler_flag("-Wa,-muse-unaligned-vector-move" PLAYRX_HAS_UNALIGNED_VMOVE)
+  if(PLAYRX_HAS_UNALIGNED_VMOVE)
+    add_compile_options(-Wa,-muse-unaligned-vector-move)
+  else()
+    message(WARNING "Play RX: binutils without -muse-unaligned-vector-move (needs 2.38+): update MSYS2 for the AVX2 loops' stack safety")
+  endif()
+endif()
 add_subdirectory(third_party/kepyur/native kepyur)
 if(WIN32)
   foreach(t kepyur_radio kp_sim)
@@ -106,7 +125,23 @@ if(WIN32)
   target_compile_definitions(PlayRX_sim PRIVATE ANALOGRX_SIM)
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")
 
+  # The live view's JPEGs through libjpeg-turbo (MSYS2 mingw-w64-ucrt-x86_64-libjpeg-turbo, scripts/setup-msys2.sh):
+  # several times faster than WIC per picture, straight from the decoder's BGRX, and it picks its SIMD code for the
+  # CPU it runs on, so every build is fast on every PC. Linked statically: nothing more to install or ship. Not found:
+  # WIC, as before (and WIC stays the fallback should libjpeg-turbo ever fail).
+  find_library(TURBOJPEG_STATIC NAMES libturbojpeg.a)
+  find_path(TURBOJPEG_INCLUDE turbojpeg.h)
   get_filename_component(_mingw_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  if(TURBOJPEG_STATIC AND TURBOJPEG_INCLUDE)
+    message(STATUS "Play RX: live view JPEGs through libjpeg-turbo (${TURBOJPEG_STATIC})")
+    foreach(t PlayRX PlayRX_sim)
+      target_include_directories(${t} PRIVATE "${TURBOJPEG_INCLUDE}")
+      target_link_libraries(${t} PRIVATE "${TURBOJPEG_STATIC}")
+      target_compile_definitions(${t} PRIVATE PLAYRX_TURBOJPEG)
+    endforeach()
+  else()
+    message(STATUS "Play RX: live view JPEGs through WIC (install mingw-w64-ucrt-x86_64-libjpeg-turbo for the faster encoder)")
+  endif()
   foreach(t PlayRX PlayRX_sim)
     target_compile_definitions(${t} PRIVATE ARX_EDITION_RX)
     target_include_directories(${t} BEFORE PRIVATE ${COMPAT_DIR} ${APP_INCLUDES})
