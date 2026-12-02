@@ -266,6 +266,9 @@ struct Settings {
   bool two_core = false;    // each feed decoded on two cores (kp::set_two_core_decode): slower PCs whose one core can't keep up
   bool hd = false;          // HD picture on every feed (Live view's HD button): steady picture, channel filter
   bool sharp_osd = true;    // Sharp OSD (Settings -> Picture): clean colour at sharp edges + still weave (full vertical detail where still)
+  bool simd = true;         // AVX2 / FMA decoding where this PC certainly supports it (kp::set_simd; kp::simd_supported)
+  bool tight_lines = false; // ClearView: tight horizontal tracking once the line timing is steady (kp::set_tight_lines)
+  bool sticky_lock = false; // ClearView: keep the line / field timing up to 5 s through a lost picture (kp::set_sticky_lock)
   bool usb3_recovery = true; // USB 3 recovery (Settings -> Receivers): free a locked-up adapter USB link in place (wsdr::set_usb3_recovery)
   // a race without a heat loaded (Start race on whoever is in the slots): its format
   std::string quick_mode = "laps";  // laps (first to N, the default) | practice | timed | best3
@@ -604,7 +607,7 @@ void save_settings() {
   const Settings &s = g_settings;
   std::ostringstream f;
   f << "# AnalogRX settings\nbands=" << s.bands << "\nlan=" << s.lan << "\nguided=" << s.guided << "\nauto_gate=" << s.auto_gate << "\npasses=" << s.passes
-    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nacomb=" << s.acomb << "\nsmooth_lines=" << s.smooth_lines << "\ntwo_core=" << s.two_core << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
+    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nacomb=" << s.acomb << "\nsmooth_lines=" << s.smooth_lines << "\nsimd=" << s.simd << "\ntight_lines=" << s.tight_lines << "\nsticky_lock=" << s.sticky_lock << "\ntwo_core=" << s.two_core << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
     << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
     << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync
@@ -641,6 +644,12 @@ void load_settings() {
       g_settings.acomb = v == "1";
     } else if (k == "smooth_lines") {
       g_settings.smooth_lines = v == "1";
+    } else if (k == "simd") {
+      g_settings.simd = v == "1";
+    } else if (k == "tight_lines") {
+      g_settings.tight_lines = v == "1";
+    } else if (k == "sticky_lock") {
+      g_settings.sticky_lock = v == "1";
     } else if (k == "two_core") {
       g_settings.two_core = v == "1";
     } else if (k == "hd") {
@@ -746,7 +755,7 @@ std::string settings_json() {
   o << "],\"lan\":" << b(s.lan) << ",\"lan_active\":" << b(g_app.lan) << ",\"port\":" << g_feeds.port()
     << ",\"guided\":" << b(s.guided) << ",\"auto_gate\":" << b(s.auto_gate)
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
-    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << b(s.diversity) << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"acomb\":" << b(s.acomb) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"two_core\":" << b(s.two_core) << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
+    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << b(s.diversity) << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"acomb\":" << b(s.acomb) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"simd\":" << b(s.simd) << ",\"simd_ok\":" << b(kp::simd_supported()) << ",\"tight_lines\":" << b(s.tight_lines) << ",\"sticky_lock\":" << b(s.sticky_lock) << ",\"two_core\":" << b(s.two_core) << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on)
     << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
@@ -788,6 +797,21 @@ void apply_settings(const std::string &body) {
     s.smooth_lines = jbool(body, "smooth_lines");
     kp::set_smooth_lines(s.smooth_lines);
     KP_LOGI("smooth lines %s", s.smooth_lines ? "on" : "off");
+  }
+  if (jhas(body, "simd")) {
+    s.simd = jbool(body, "simd");
+    kp::set_simd(s.simd);
+    KP_LOGI("AVX2 / FMA decoding %s", kp::simd_on() ? "on" : kp::simd_supported() ? "off" : "not supported on this PC");
+  }
+  if (jhas(body, "tight_lines")) {
+    s.tight_lines = jbool(body, "tight_lines");
+    kp::set_tight_lines(s.tight_lines);
+    KP_LOGI("tight line tracking %s", s.tight_lines ? "on" : "off");
+  }
+  if (jhas(body, "sticky_lock")) {
+    s.sticky_lock = jbool(body, "sticky_lock");
+    kp::set_sticky_lock(s.sticky_lock);
+    KP_LOGI("sticky lock %s", s.sticky_lock ? "on" : "off");
   }
   if (jhas(body, "two_core")) {
     s.two_core = jbool(body, "two_core");
@@ -2718,6 +2742,10 @@ int main(int argc_in, char **argv_in) {
   kp::set_repair(g_settings.repair);
   kp::set_adaptive_comb(g_settings.acomb);
   kp::set_smooth_lines(g_settings.smooth_lines);
+  kp::set_simd(g_settings.simd);
+  KP_LOGI("AVX2 / FMA decoding: %s", kp::simd_on() ? "on" : kp::simd_supported() ? "off (Settings)" : "not supported on this PC");
+  kp::set_tight_lines(g_settings.tight_lines);
+  kp::set_sticky_lock(g_settings.sticky_lock);
   kp::set_two_core_decode(g_settings.two_core);
   apply_voice_settings();
   if (g_settings.lan || g_settings.node_mode) g_app.lan = true;  // the setting (a feed node always), or --lan for this run

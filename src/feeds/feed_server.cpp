@@ -7,6 +7,9 @@
 #include <bcrypt.h>
 #include <fcntl.h>
 #include <io.h>
+#ifdef PLAYRX_TURBOJPEG
+#include <turbojpeg.h>  // libjpeg-turbo for the live view, when the build has it (CMakeLists)
+#endif
 #elif defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
 #include <turbojpeg.h>
@@ -86,9 +89,10 @@ int slot_from(const std::string &path, const char *prefix) {
 
 }  // namespace
 
-#ifndef _WIN32
-// macOS: libjpeg-turbo straight from the decoder's BGRX (one compressor per thread)
-bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out) {
+#if !defined(_WIN32) || defined(PLAYRX_TURBOJPEG)
+// libjpeg-turbo straight from the decoder's BGRX (one compressor per thread). It picks its SIMD code for the CPU it
+// runs on (SSE2 ... AVX2), so one build is fast on every PC. Windows: compiled in when the build has it (CMakeLists)
+static bool encode_jpeg_turbo(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out) {
   if (w <= 0 || h <= 0) return false;
   thread_local tjhandle tj = tjInitCompress();
   if (!tj) return false;
@@ -103,8 +107,10 @@ bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<u
   tjFree(buf);
   return true;
 }
-#else
-bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out) {
+#endif
+#ifdef _WIN32
+// Windows Imaging Component: always there; the encoder when libjpeg-turbo isn't built in, or should it ever fail
+static bool encode_jpeg_wic(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out) {
   // one COM apartment and WIC factory per thread
   thread_local bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
   thread_local IWICImagingFactory *factory = [] {
@@ -167,6 +173,16 @@ bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<u
   return ok;
 }
 #endif
+
+bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out) {
+#if !defined(_WIN32)
+  return encode_jpeg_turbo(bgrx, w, h, quality, out);
+#elif defined(PLAYRX_TURBOJPEG)
+  return encode_jpeg_turbo(bgrx, w, h, quality, out) || encode_jpeg_wic(bgrx, w, h, quality, out);
+#else
+  return encode_jpeg_wic(bgrx, w, h, quality, out);
+#endif
+}
 
 // Not in the constructor: encode_jpeg puts the calling thread in COM's multi-threaded apartment, and the
 // main thread must stay single-threaded for WebView2.
