@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds Play RX with the ClearView-style patches (kepyur-0009+), in an MSYS2 UCRT64 shell.
-# Run by Build-PlayRX.bat. Uses Play RX's release source package (all libraries and Play RX's own patches already
-# in place), adds ours, and builds. Result: run\PlayRX.exe next to this script (no installer needed).
+# Run by Build-PlayRX.bat. Uses Play RX's release source package for the libraries (with Play RX's own patches
+# already in place), this checkout's Play RX code (src, web), and our decoder patches from ../patches. Result: run\PlayRX.exe next to this script (no installer needed).
 set -euo pipefail
 VER=0.9.3.03
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -20,6 +20,13 @@ rm -rf "$SRC"
 mkdir -p "$SRC"
 tar xzf "$TGZ" -C "$SRC" --strip-components=1
 cd "$SRC"
+
+if [ -d "$HERE/../src" ] && [ -f "$HERE/../CMakeLists.txt" ]; then  # run from a clone of the fork: its own code
+  cp -r "$HERE/../src/." src/
+  cp -r "$HERE/../web/." web/
+  cp "$HERE/../CMakeLists.txt" "$HERE/../VERSION" .
+  echo "Play RX code from this checkout ($(cd "$HERE/.." && git rev-parse --short HEAD 2>/dev/null || echo 'no git'))"
+fi
 
 step "3/6 our patches"
 K=third_party/kepyur
