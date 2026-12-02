@@ -119,22 +119,22 @@ if(WIN32)
   target_compile_definitions(PlayRX_sim PRIVATE ANALOGRX_SIM)
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")
 
-  # ClearView build: the live view's JPEGs through libjpeg-turbo when MSYS2 has it (mingw-w64-ucrt-x86_64-libjpeg-turbo):
-  # several times faster than WIC per picture, straight from the decoder's BGRX. Without it: WIC, as before.
-  find_package(PkgConfig QUIET)
-  if(PkgConfig_FOUND)
-    pkg_check_modules(TURBOJPEG QUIET IMPORTED_TARGET libturbojpeg)
-  endif()
+  # The live view's JPEGs through libjpeg-turbo (MSYS2 mingw-w64-ucrt-x86_64-libjpeg-turbo, scripts/setup-msys2.sh):
+  # several times faster than WIC per picture, straight from the decoder's BGRX, and it picks its SIMD code for the
+  # CPU it runs on, so every build is fast on every PC. Linked statically: nothing more to install or ship. Not found:
+  # WIC, as before (and WIC stays the fallback should libjpeg-turbo ever fail).
+  find_library(TURBOJPEG_STATIC NAMES libturbojpeg.a)
+  find_path(TURBOJPEG_INCLUDE turbojpeg.h)
   get_filename_component(_mingw_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-  if(TURBOJPEG_FOUND)
-    message(STATUS "Play RX: live view JPEGs through libjpeg-turbo")
+  if(TURBOJPEG_STATIC AND TURBOJPEG_INCLUDE)
+    message(STATUS "Play RX: live view JPEGs through libjpeg-turbo (${TURBOJPEG_STATIC})")
     foreach(t PlayRX PlayRX_sim)
-      target_link_libraries(${t} PRIVATE PkgConfig::TURBOJPEG)
+      target_include_directories(${t} PRIVATE "${TURBOJPEG_INCLUDE}")
+      target_link_libraries(${t} PRIVATE "${TURBOJPEG_STATIC}")
       target_compile_definitions(${t} PRIVATE PLAYRX_TURBOJPEG)
-      if(EXISTS "${_mingw_bin}/libturbojpeg.dll")
-        add_custom_command(TARGET ${t} POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_mingw_bin}/libturbojpeg.dll" "$<TARGET_FILE_DIR:${t}>")
-      endif()
     endforeach()
+  else()
+    message(STATUS "Play RX: live view JPEGs through WIC (install mingw-w64-ucrt-x86_64-libjpeg-turbo for the faster encoder)")
   endif()
   foreach(t PlayRX PlayRX_sim)
     target_compile_definitions(${t} PRIVATE ARX_EDITION_RX)

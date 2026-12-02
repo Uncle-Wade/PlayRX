@@ -112,9 +112,11 @@ Same picture, less work per second of video:
 - **Built for this PC (`PLAYRX_NATIVE_CPU`, on in `build-playrx.sh`).** AVX2 / FMA instead of the 20-year-old
   baseline; the build only runs on CPUs like the one it was built on, so it stays off in normal builds. On Windows the
   assembler makes AVX stack moves alignment-safe (MinGW GCC bug 54412).
-- **Live view JPEGs through libjpeg-turbo on Windows** (when MSYS2 has `mingw-w64-ucrt-x86_64-libjpeg-turbo`, which
-  `build-playrx.sh` installs): straight from the decoder's pixels, SIMD, one compressor per thread. WIC built a new
-  encoder and converted every picture to 24-bit first.
+- **Live view JPEGs through libjpeg-turbo on Windows, in every build** (`scripts/setup-msys2.sh` and `build-playrx.sh`
+  install `mingw-w64-ucrt-x86_64-libjpeg-turbo`; it is linked in statically, so the installer has nothing more to ship).
+  Straight from the decoder's pixels, one compressor per thread, and libjpeg-turbo picks its SIMD code for the CPU it
+  runs on (SSE2 to AVX2), so the same installer is fast on every PC. WIC built a new encoder and converted every
+  picture to 24-bit first; it stays as the fallback (a build without the library, or libjpeg-turbo ever failing).
 
 Bench, decoder CPU per second of video with Play RX's default picture (smooth lines, clean OSD edges, sharp OSD;
 `kp_replay --app`, one core of the test machine):
