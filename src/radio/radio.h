@@ -86,6 +86,11 @@ public:
   void set_hd(bool on) { _hd = on; }
   bool hd() const { return _hd; }
   void set_sharp_osd(bool on) { _osd = on; }
+  // Battery saver (Settings -> Picture): 0 off; 1 light: the picture extras off (HD, Sharp OSD); 2: and every other
+  // field drawn (30 / 25 pictures a second); 3 max: and one field in four (15 / 12.5), with the radio's threads woken
+  // every ~5 ms instead of every bank (~0.4 ms), so the processor can sleep deeply between. The low latency window's
+  // radio keeps every field and wakes per bank whatever this says.
+  void set_battery(int level) { _battery = level; }
   // AnalogRX low latency (this radio feeds the low latency window): whole pictures built on a thread of their own,
   // the bank and decode queues kept short (a backlog is dropped, not drawn late) and the USB, DSP and decode threads
   // in the "Pro Audio" class (Windows). Takes effect at once.
@@ -200,6 +205,9 @@ private:
   // two-antenna video
   std::atomic<bool> _combine{false};
   std::atomic<bool> _hd{false}, _osd{false};
+  std::atomic<int> _battery{0};
+  static size_t batch_banks(double fs, size_t bytes);
+  bool batching() const { return _battery.load(std::memory_order_relaxed) >= 3 && !_lowlat.load(std::memory_order_relaxed); }
   bool _combine_was = false;  // DSP thread: what the last bank did (reset the combiner on a change)
   arx::Combiner _comb;
   int64_t _comb_t0_ms = 0;

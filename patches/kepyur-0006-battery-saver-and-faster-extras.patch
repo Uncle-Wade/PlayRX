@@ -1,0 +1,275 @@
+diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
+index 5b684b5..0c71556 100644
+--- a/native/dsp/video.cpp
++++ b/native/dsp/video.cpp
+@@ -237,6 +237,7 @@ private:
+   int part_y = 0;             // the frame's lines [0, part_y) are in and out already
+   std::vector<double> row_t;  // when the samples each of the field's rows was drawn from were taken (LineTimes)
+   uint64_t frames_out = 0, fields_seen = 0;
++  bool field_drawn = true;  // Play RX battery saver (PictureOpts::rate): the field in hand is drawn
+ 
+   // ---- Play RX (github.com/scerstt/PlayRX): what it adds to the picture ----
+   // Sparkle repair: the front end's click marks by absolute sample index (push_block; 1: patched over, 2: a run too
+@@ -256,7 +257,7 @@ private:
+   uint64_t dn_px = 0, dn_blend = 0;
+   float dn_noise = 3.f, dn_cnoise = 8.f, dn_still = 0;
+   // Edge colour (PictureOpts::edge_colour): the row's brightness (0 black .. 1 white) and the row above it
+-  std::vector<float> ec_y, ec_up;
++  std::vector<uint8_t> ec_y, ec_up;
+   // Still weave (PictureOpts::still_weave): each field's brightness a frame ago and its motion since
+   std::vector<uint8_t> sw_prevA, sw_prevB, sw_motA, sw_motB, sw_y;
+   uint64_t sw_seen[2] = {~0ull, ~0ull};  // fields_seen when each field (A, B) last ended: weave only with the one just before
+@@ -605,8 +606,9 @@ private:
+       const int64_t rel = line_idx - field_line0, at = std_ == &kPal ? 22 : 18;
+       if (locked && !own && rel >= at - 4 && rel <= at + 1 && vbi_done != fields_seen) vbi_line(ls);
+     }
+-    if (picture) row_hit[static_cast<size_t>(l.k)] = repair_on() && line_hit(ls);
+     if (picture && locked && !own && !hold.holding()) levels.measure(R, ls);
++    if (!field_drawn) return;  // Play RX battery saver (PictureOpts::rate): a field not drawn
++    if (picture) row_hit[static_cast<size_t>(l.k)] = repair_on() && line_hit(ls);
+     if (comb) comb_line(l, picture, locked);
+     else if (picture) notch_line(l, locked);
+   }
+@@ -717,6 +719,9 @@ private:
+ 
+   // A field begins: strips or not, as the switches say now
+   void begin_field() {
++    // Play RX battery saver (PictureOpts::rate): whether this field is drawn. Woven frames want both fields.
++    field_drawn = !o.fields || pic.rate == 0 || (cur_field == 1 && (pic.rate == 1 || (fields_seen / 2) % 2 == 0));
++    if (!field_drawn) sep.forget();  // (the comb's lines are this field's: none of them drawn)
+     field_strips = o.fields && pic.strips;
+     part_y = 0;
+     std::fill(row_t.begin(), row_t.end(), 0);
+@@ -848,11 +853,11 @@ private:
+     // smooth lines: A is the lower field, B the upper one (B's line k is drawn above A's line k)
+     if (cur_field == 0) haveA = true;
+     if (cur_field == 1) haveB = true;
+-    if (cur_field >= 0) {  // Play RX: the field that ends, for denoise and still weave
++    if (cur_field >= 0 && field_drawn) {  // Play RX: the field that ends, for denoise and still weave
+       if (pic.denoise) denoise_field_end();
+       if (pic.still_weave) field_motion(cur_field);
+     }
+-    if (o.fields && cur_field >= 0) field_done();
++    if (o.fields && cur_field >= 0 && field_drawn) field_done();
+     if (!o.fields && haveA && haveB) {
+       emit(fieldA, fieldB);
+       haveA = haveB = false;
+@@ -926,30 +931,50 @@ private:
+   // black-to-white, the colour fades out (fully past 0.8): those fringes are brightness mistaken for colour.
+   int64_t ec_up_k = -2;  // the row ec_up holds (-2: none)
+   void edge_colour_row(uint32_t *row, int64_t k) {
+-    constexpr int R4 = 4;
++    // (in whole numbers, brightness 0..255: the fade from a range of 127.5 to 204, as 0.5 to 0.8 of black-to-white;
++    // the windows' min and max in straight loops over padded rows, which the compiler makes vectors of)
++    constexpr int P = 4;
+     const int W = o.width;
+-    ec_y.resize(static_cast<size_t>(W));
+-    for (int x = 0; x < W; x++) {
+-      const uint32_t c = row[x];
+-      ec_y[x] = (0.299f * static_cast<float>(c & 0xff) + 0.587f * static_cast<float>((c >> 8) & 0xff) +
+-                 0.114f * static_cast<float>((c >> 16) & 0xff)) * (1.f / 255);
++    ec_y.resize(static_cast<size_t>(W + 2 * P));
++    uint8_t *__restrict yv = ec_y.data() + P;
++    {
++      const uint8_t *__restrict px = reinterpret_cast<const uint8_t *>(row);
++      for (int x = 0; x < W; x++) yv[x] = static_cast<uint8_t>((px[4 * x] * 77u + px[4 * x + 1] * 150u + px[4 * x + 2] * 29u) >> 8);
++      for (int i = 1; i <= P; i++) yv[-i] = yv[0], yv[W - 1 + i] = yv[W - 1];
+     }
+     const bool up = ec_up_k == k - 1 && ec_up.size() == ec_y.size();
+-    for (int x = 0; x < W; x++) {
+-      float lo = 1e9f, hi = -1e9f;
+-      for (int j = std::max(0, x - R4); j <= std::min(W - 1, x + R4); j++) lo = std::min(lo, ec_y[j]), hi = std::max(hi, ec_y[j]);
+-      if (up)  // and the row above: the steps at the tops and bottoms of letters
+-        for (int j = std::max(0, x - 1); j <= std::min(W - 1, x + 1); j++) lo = std::min(lo, ec_up[j]), hi = std::max(hi, ec_up[j]);
+-      const float fade = std::clamp((hi - lo - 0.5f) / 0.3f, 0.f, 1.f);
+-      if (fade <= 0) continue;
+-      const uint32_t c = row[x];
+-      const float y = ec_y[x] * 255.f, keep = 1.f - fade;
+-      const auto m = [&](uint32_t ch) { return static_cast<uint32_t>(std::clamp(y + (static_cast<float>(ch) - y) * keep + 0.5f, 0.f, 255.f)); };
+-      row[x] = 0xff000000u | m((c >> 16) & 0xff) << 16 | m((c >> 8) & 0xff) << 8 | m(c & 0xff);
++    ec_lo3.resize(static_cast<size_t>(W + 2 * P));
++    ec_hi3.resize(static_cast<size_t>(W + 2 * P));
++    uint8_t *__restrict lo3 = ec_lo3.data() + P, *__restrict hi3 = ec_hi3.data() + P;
++    for (int x = -P + 1; x < W + P - 1; x++) {
++      lo3[x] = std::min(std::min(yv[x - 1], yv[x]), yv[x + 1]);
++      hi3[x] = std::max(std::max(yv[x - 1], yv[x]), yv[x + 1]);
++    }
++    const uint8_t *__restrict uv = up ? ec_up.data() + P : yv;  // (the row above: its +-1; none: this row's own)
++    uint8_t *__restrict rng = ec_rng.data();
++    ec_rng.resize(static_cast<size_t>(W));
++    rng = ec_rng.data();
++    for (int x = 0; x < W; x++) {  // (bytes only: vectors)
++      const uint8_t l1 = std::min(std::min(lo3[x - 3], lo3[x]), lo3[x + 3]), h1 = std::max(std::max(hi3[x - 3], hi3[x]), hi3[x + 3]);
++      const uint8_t l2 = std::min(std::min(uv[x - 1], uv[x]), uv[x + 1]), h2 = std::max(std::max(uv[x - 1], uv[x]), uv[x + 1]);
++      rng[x] = static_cast<uint8_t>(std::max(h1, h2) - std::min(l1, l2));
++    }
++    uint8_t most = 0;
++    for (int x = 0; x < W; x++) most = std::max(most, rng[x]);
++    if (most > 127) {
++      for (int x = 0; x < W; x++) {
++        if (rng[x] <= 127) continue;
++        const int kp = 256 - std::min(256, (2 * rng[x] - 255) * 256 / 153);
++        const uint32_t c = row[x];
++        const int y = yv[x];
++        const auto m = [&](uint32_t ch) { return static_cast<uint32_t>(std::clamp(y + ((static_cast<int>(ch) - y) * kp + 128) / 256, 0, 255)); };
++        row[x] = 0xff000000u | m((c >> 16) & 0xff) << 16 | m((c >> 8) & 0xff) << 8 | m(c & 0xff);
++      }
+     }
+     ec_up.swap(ec_y);
+     ec_up_k = k;
+   }
++  std::vector<uint8_t> ec_lo3, ec_hi3, ec_rng;
+ 
+   // Denoise: the freshly drawn row blended with the same row last field (dn_prev, what was shown) where the two
+   // barely differ, brightness and colour each on its own (colour is far noisier on a weak signal, and the eye
+@@ -964,17 +989,24 @@ private:
+     uint64_t blended = 0;
+     for (int x = 0; x < o.width; x++) {
+       const uint32_t c = row[x], p = dn_prev[x];
++      if (c == p) {  // (unchanged: nothing to blend; counted as a still pixel of no difference)
++        if ((x & 3) == 0) dn_hist[0]++, dn_chist[0]++;
++        blended++;
++        continue;
++      }
+       const float cr = static_cast<float>(c & 0xff), cg = static_cast<float>((c >> 8) & 0xff), cb = static_cast<float>((c >> 16) & 0xff);
+       const float pr = static_cast<float>(p & 0xff), pg = static_cast<float>((p >> 8) & 0xff), pb = static_cast<float>((p >> 16) & 0xff);
+       const float cy = 0.299f * cr + 0.587f * cg + 0.114f * cb, py = 0.299f * pr + 0.587f * pg + 0.114f * pb;
+       const float cu = cb - cy, cv = cr - cy, pu = pb - py, pv = pr - py;
+       const float dy = std::fabs(cy - py), dc = std::max(std::fabs(cu - pu), std::fabs(cv - pv));
+-      dn_hist[std::min(255, static_cast<int>(dy * 4.f))]++;
+-      dn_chist[std::min(255, static_cast<int>(dc * 2.f))]++;
+-      const float ay = dy <= ty1 ? kMin : dy >= ty2 ? 1.f : kMin + (1.f - kMin) * (dy - ty1) * iy;
++      if ((x & 3) == 0) {  // (the noise is a percentile of the differences: every fourth pixel says it as well)
++        dn_hist[std::min(255, static_cast<int>(dy * 4.f))]++;
++        dn_chist[std::min(255, static_cast<int>(dc * 2.f))]++;
++      }
++      if (dy >= ty2) continue;  // (moved: shown as drawn, colour with it)
++      const float ay = dy <= ty1 ? kMin : kMin + (1.f - kMin) * (dy - ty1) * iy;
+       float ac = dc <= tc1 ? kMin : dc >= tc2 ? 1.f : kMin + (1.f - kMin) * (dc - tc1) * ic;
+       ac = std::max(ac, ay);
+-      if (ay >= 1.f && ac >= 1.f) continue;
+       const float y = py + ay * (cy - py), u = pu + ac * (cu - pu), v = pv + ac * (cv - pv);
+       const float r = y + v, b = y + u, g = (y - 0.299f * r - 0.114f * b) * (1.f / 0.587f);
+       const auto q = [](float z) { return static_cast<uint32_t>(std::clamp(z + 0.5f, 0.f, 255.f)); };
+@@ -991,7 +1023,7 @@ private:
+   static float hist_sigma(const uint32_t *h, float per_bin, float lo, float hi) {
+     uint64_t tot = 0;
+     for (int i = 0; i < 256; i++) tot += h[i];
+-    if (tot < 10000) return -1;
++    if (tot < 2500) return -1;  // (every fourth pixel is counted)
+     uint64_t c = 0;
+     int p = 0;
+     for (; p < 255; p++) {
+@@ -1020,17 +1052,28 @@ private:
+     const size_t n_px = f.size() / 4, W = static_cast<size_t>(o.width);
+     if (prev.size() != n_px) prev.assign(n_px, 0), mot.assign(n_px, 255);
+     sw_y.resize(n_px);
+-    for (size_t i = 0; i < n_px; i++) {
+-      const uint8_t *px = &f[i * 4];
+-      sw_y[i] = static_cast<uint8_t>((px[0] * 77 + px[1] * 150 + px[2] * 29) >> 8);
++    {  // (straight loops over bytes, which the compiler makes vectors of)
++      const uint8_t *__restrict px = f.data();
++      uint8_t *__restrict yv = sw_y.data();
++      for (size_t i = 0; i < n_px; i++)
++        yv[i] = static_cast<uint8_t>((px[4 * i] * 77u + px[4 * i + 1] * 150u + px[4 * i + 2] * 29u) >> 8);
+     }
+-    for (size_t i = 0; i < n_px; i++) {
+-      const size_t x = i % W;
+-      int lo = prev[i], hi = prev[i];
+-      if (x > 0) lo = std::min(lo, int(prev[i - 1])), hi = std::max(hi, int(prev[i - 1]));
+-      if (x + 1 < W) lo = std::min(lo, int(prev[i + 1])), hi = std::max(hi, int(prev[i + 1]));
+-      const int y = sw_y[i];
+-      mot[i] = static_cast<uint8_t>(std::min(255, std::max({0, y - hi, lo - y})));
++    for (size_t r0 = 0; r0 + W <= n_px; r0 += W) {
++      const uint8_t *__restrict pv = prev.data() + r0, *__restrict y = sw_y.data() + r0;
++      uint8_t *__restrict m = mot.data() + r0;
++      const auto one = [&](size_t x, int a, int b, int c) {
++        const int lo = std::min(std::min(a, b), c), hi = std::max(std::max(a, b), c), v = y[x];
++        m[x] = static_cast<uint8_t>(std::max(0, v - hi) + std::max(0, lo - v));
++      };
++      if (W < 2) continue;
++      one(0, pv[0], pv[0], pv[1]);
++      for (size_t x = 1; x + 1 < W; x++) {
++        const uint8_t a = pv[x - 1], b = pv[x], c = pv[x + 1], v = y[x];
++        const uint8_t lo = std::min(std::min(a, b), c), hi = std::max(std::max(a, b), c);
++        const uint8_t up = v > hi ? static_cast<uint8_t>(v - hi) : 0, dn = v < lo ? static_cast<uint8_t>(lo - v) : 0;
++        m[x] = static_cast<uint8_t>(up | dn);
++      }
++      one(W - 1, pv[W - 2], pv[W - 1], pv[W - 1]);
+     }
+     prev.swap(sw_y);
+     sw_seen[which] = fields_seen;
+@@ -1043,21 +1086,35 @@ private:
+   static constexpr int kStill = 10, kMoving = 26;
+   static void still_weave(uint8_t *frame, const uint8_t *g, const uint8_t *mf, const uint8_t *mg, bool upper, int W, int A) {
+     const size_t rowb = static_cast<size_t>(W) * 4;
++    std::vector<uint8_t> mm(static_cast<size_t>(W)), mx(static_cast<size_t>(W));
++    std::vector<uint16_t> tb(rowb);
+     for (int y = upper ? 1 : 0; y < 2 * A; y += 2) {
+       const int r = y >> 1;
+       const int rp = upper ? r : std::max(r - 1, 0), rq = upper ? std::min(r + 1, A - 1) : r;
+-      const uint8_t *m1 = mf + static_cast<size_t>(rp) * W, *m2 = mf + static_cast<size_t>(rq) * W;
+-      const uint8_t *m3 = mg + static_cast<size_t>(r) * W;
+-      const uint8_t *gr = g + static_cast<size_t>(r) * rowb;
+-      uint8_t *dst = frame + static_cast<size_t>(y) * rowb;
+-      for (int x = 0; x < W; x++) {
+-        int m = 0;
+-        for (int j = std::max(0, x - 1); j <= std::min(W - 1, x + 1); j++) m = std::max({m, int(m1[j]), int(m2[j]), int(m3[j])});
+-        const int t = std::clamp((m - kStill) * 256 / (kMoving - kStill), 0, 256);  // 0 = still: weave, 256 = moving
+-        for (int c = 0; c < 4; c++) {
+-          const int e = dst[x * 4 + c], w = gr[x * 4 + c];
+-          dst[x * 4 + c] = static_cast<uint8_t>(w + (((e - w) * t) >> 8));
+-        }
++      const uint8_t *__restrict m1 = mf + static_cast<size_t>(rp) * W, *__restrict m2 = mf + static_cast<size_t>(rq) * W;
++      const uint8_t *__restrict m3 = mg + static_cast<size_t>(r) * W;
++      const uint8_t *__restrict gr = g + static_cast<size_t>(r) * rowb;
++      uint8_t *__restrict dst = frame + static_cast<size_t>(y) * rowb;
++      uint8_t *__restrict a = mm.data(), *__restrict b = mx.data();
++      // (each step a straight loop the compiler makes vectors of)
++      bool any_moving = false, any_still = false;
++      for (int x = 0; x < W; x++) a[x] = std::max(std::max(m1[x], m2[x]), m3[x]);
++      for (int x = 1; x + 1 < W; x++) b[x] = std::max(std::max(a[x - 1], a[x]), a[x + 1]);
++      b[0] = std::max(a[0], a[std::min(1, W - 1)]);
++      b[W - 1] = std::max(a[W - 1], a[std::max(W - 2, 0)]);
++      uint16_t *__restrict t = tb.data();
++      for (int x = 0; x < W; x++) {  // 0: still, the other field's line; 256: moving, the interpolation
++        const int m = b[x];
++        const uint16_t v = static_cast<uint16_t>(m <= kStill ? 0 : m >= kMoving ? 256 : (m - kStill) * 256 / (kMoving - kStill));
++        t[4 * x] = t[4 * x + 1] = t[4 * x + 2] = t[4 * x + 3] = v;
++        any_moving |= v != 256;
++        any_still |= v == 0;
++      }
++      if (!any_moving) continue;  // (the whole line moves: as interpolated)
++      (void)any_still;
++      for (size_t i = 0; i < rowb; i++) {
++        const int e = dst[i], w = gr[i];
++        dst[i] = static_cast<uint8_t>(w + (((e - w) * t[i]) >> 8));
+       }
+     }
+   }
+diff --git a/native/dsp/video.h b/native/dsp/video.h
+index 9b78795..ad1a925 100644
+--- a/native/dsp/video.h
++++ b/native/dsp/video.h
+@@ -132,7 +132,7 @@ struct DecoderOpts {
+ // takes effect within a line of video, without rebuilding the decoder (but the comb filter: as the FrontEnd was
+ // made), and none of the switches holds the picture back (no added delay). All off by default. Smooth lines is from Play RX (github.com/scerstt/PlayRX,
+ // GPL-2.0), where it was tuned on RTL8812BU adapters.
+-// One byte, so that a set is stored and read whole (std::atomic<PictureOpts>).
++// Small, so that a set is stored and read whole (std::atomic<PictureOpts>).
+ struct PictureOpts {
+   // Comb filter: how colour is kept out of the picture's brightness.
+   //  on:  the whole-line separator (line_separator.h): one 3-line comb for brightness and colour. The fine
+@@ -170,6 +170,12 @@ struct PictureOpts {
+   bool edge_colour : 1 = false;
+   bool channel_filter : 1 = false;
+   bool still_weave : 1 = false;
++  // Play RX battery saver: how many of the fields are drawn (DecoderOpts::fields). 0: all of them (60 / 50 pictures a
++  // second); 1: one field of each frame, the upper one (30 / 25); 2: one field in four (15 / 12.5). Every sample is
++  // still tracked, so the lock, the levels and the flywheel are as with all of them: what is left out is the picture
++  // work for the fields not drawn (their lines' colour, comb, drawing and pictures, and everything that takes the
++  // pictures after the decoder), and they go to the sink not at all. Takes effect at the next field.
++  unsigned rate : 2 = 0;
+ };
+ 
+ // Low latency: how many field lines a strip (PictureOpts::strips) holds: ~2 ms of picture, 8 strips a field NTSC,

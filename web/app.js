@@ -694,7 +694,7 @@ views.obs = el => {
 
 const SETTINGS_SECTIONS = [
   ['receivers', 'Receivers', 'Bands, sample rate, Diversity, tuning', ''],
-  ['picture', 'Picture', 'Smooth lines, steady lines, sparkle repair, comb filter', ''],
+  ['picture', 'Picture', 'Battery saver, smooth lines, steady lines, comb filter', ''],
   ['obs', 'Video out', 'FPV Trackside, cameras', ''],
   ['data', 'Network', 'Other devices', ''],
 ];
@@ -751,6 +751,17 @@ views.settings = (el, arg) => {
         <button class="btn btn-sm" id="usbcheck-copy" hidden>Copy report</button></div></div>
     </div></div>
     <div class="card" data-sec="picture"><div class="card-h"><h3>Picture</h3><div class="spacer"></div><span class="faint">every receiver, straight away; none adds delay</span></div><div class="card-b" style="padding-top:0;padding-bottom:0">
+      <div class="setting"><div><div class="setting-t">Battery saver <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">For a laptop on battery. Each step only leaves out work that costs power. The lock and the
+        picture's sharpness stay as they are.
+        <b>Light</b>: the picture extras off (HD, Sharp OSD, sparkle repair): a few percent less processor time with the
+        defaults, up to a third with all of them on.
+        <b>30 fps</b>: also every other half-picture is left undrawn, so there are 30 pictures a second (PAL 25) instead
+        of 60. The picture work, the live view's encoding and its display are halved: about 30 % less than Light.
+        <b>Max</b>: 15 pictures a second (about 45 % less than Light), and the receiver's work is done in batches every
+        ~5 ms instead of every 0.4 ms, so the processor can drop into its deepest sleep in between (a few ms more delay).
+        The low latency window always gets every picture. Applies straight away.</div></div>
+        <select class="select" data-s="battery"><option value="0">Off</option><option value="1">Light</option><option value="2">30 fps</option><option value="3">Max</option></select></div>
       <div class="setting"><div><div class="setting-t">Sharp OSD</div>
         <div class="setting-d">Crisper OSD text. Where the picture is holding still (the OSD, mostly), the lines between each half-picture's
         lines are the real lines from the other half instead of being filled in, so letters and numbers keep their full height detail;

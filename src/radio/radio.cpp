@@ -147,6 +147,11 @@ void Radio::open(int bus, const std::string &port) {
 namespace {
 std::atomic<bool> g_more_cores{false};
 }
+// Battery saver (max): how many banks make ~5 ms of stream (bytes: one bank's; 8 bytes a sample)
+size_t Radio::batch_banks(double fs, size_t bytes) {
+  const double per = bytes >= 8 && fs > 0 ? static_cast<double>(bytes / 8) / fs : 0;
+  return per > 0 ? std::max<size_t>(1, static_cast<size_t>(0.005 / per)) : 1;
+}
 void Radio::set_more_cores(bool on) { g_more_cores = on; }
 bool Radio::more_cores() { return g_more_cores.load(std::memory_order_relaxed); }
 
@@ -197,6 +202,7 @@ void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, doub
     }
   }
   v.assign(b, b + n);
+  bool wake = true;
   {
     std::lock_guard<std::mutex> l(_qm);
     const double t_s = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -207,10 +213,12 @@ void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, doub
       _dropped++;
     }
     _q.push_back(Bank{std::move(v), seq, gen, fs, centre, shift, t_s});
+    // battery saver (max): the DSP thread woken once ~5 ms of banks are in, not for each one
+    if (batching() && _q.size() < batch_banks(fs, n)) wake = false;
   }
   _banks++;
   _bytes += n;
-  _qcv.notify_one();
+  if (wake) _qcv.notify_one();
 }
 
 // Watching: the hardware centre on the 5 MHz grid whose offset from the pilot is nearest kAim (either side), so
@@ -339,7 +347,7 @@ void Radio::dsp_loop() {
   while (!_stop) {
     {
       std::unique_lock<std::mutex> l(_qm);
-      _qcv.wait_for(l, std::chrono::milliseconds(200), [&] { return !_q.empty() || _stop; });
+      _qcv.wait_for(l, std::chrono::milliseconds(batching() ? 20 : 200), [&] { return !_q.empty() || _stop; });
       if (_q.empty()) {
         if (_rx && !_rx->status().running) {
           KP_LOGE("radio: receiver stopped: %s", _rx->status().error.c_str());
@@ -651,10 +659,12 @@ void Radio::handle_watch(Bank &b) {
   bool gap = b.seq != _dsp_last_seq + 1;
   _dsp_last_seq = b.seq;
   cap_bank(this, b.data, b.seq, b.fs, b.centre_hz, b.shift_hz);  // IQ capture (capture-iq.txt), when asked for
-  {  // HD (steady picture, channel filter) and Sharp OSD (clean colour at sharp edges, still weave)
+  {  // HD (steady picture, channel filter) and Sharp OSD (clean colour at sharp edges, still weave); battery saver
+    const int bat = _battery.load(std::memory_order_relaxed);
     PictureOpts po;
-    po.denoise = po.channel_filter = _hd.load();
-    po.edge_colour = po.still_weave = _osd.load();
+    po.denoise = po.channel_filter = _hd.load() && bat == 0;
+    po.edge_colour = po.still_weave = _osd.load() && bat == 0;
+    po.rate = _lowlat.load(std::memory_order_relaxed) ? 0 : bat == 2 ? 1 : bat >= 3 ? 2 : 0;
     _fe->set_picture(po);
   }
   unpack(b, _iq);
@@ -702,6 +712,8 @@ void Radio::handle_watch(Bank &b) {
     }
     _dq.push_back(DBlock{_fe, std::move(d), std::move(bad), b.t_s, gap || _dgap});
     _dgap = false;
+    // battery saver (max): the decoding thread woken once ~5 ms of blocks are in
+    if (batching() && _dq.size() < batch_banks(b.fs, b.data.size())) return;
   }
   _dqcv.notify_one();
 }
@@ -911,7 +923,7 @@ void Radio::decode_loop() {
     DBlock blk;
     {
       std::unique_lock<std::mutex> l(_dqm);
-      _dqcv.wait_for(l, std::chrono::milliseconds(200), [&] { return !_dq.empty() || _stop; });
+      _dqcv.wait_for(l, std::chrono::milliseconds(batching() ? 20 : 200), [&] { return !_dq.empty() || _stop; });
       if (_dq.empty()) continue;
       blk = std::move(_dq.front());
       _dq.pop_front();
