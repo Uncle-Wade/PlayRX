@@ -98,7 +98,10 @@ Settings, feeds and adapter names are kept in `%APPDATA%\Play RX`. Uninstalling 
 
 macOS and Linux: the scripts in the guides above build from source for you.
 
-In an [MSYS2](https://www.msys2.org) **UCRT64** shell:
+The quick way: install [MSYS2](https://www.msys2.org) (in `C:\msys64`), clone this repository and double-click
+`scripts\Build-PlayRX.bat`. It runs `scripts/build-windows.sh`, which does everything below (toolchain, kepyur and
+its patches, the radio libraries from the last release's source package, libusb) and leaves a ready-to-run
+`build\run\PlayRX.exe`. Or step by step, in an MSYS2 **UCRT64** shell:
 
 ```bash
 git clone --recursive https://github.com/scerstt/PlayRX.git && cd PlayRX

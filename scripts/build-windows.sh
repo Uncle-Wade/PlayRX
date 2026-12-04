@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Build Play RX on Windows in one go, from a clone of this repository, in an MSYS2 UCRT64 shell (or double-click
+# scripts\Build-PlayRX.bat, which runs this). Result: build\run\PlayRX.exe with what it needs beside it (no
+# installer). Safe to run again: steps already done are skipped.
+#  1. the toolchain (scripts/setup-msys2.sh)
+#  2. kepyur at the commit this repository records, with patches/kepyur-00*.patch
+#  3. wifi-sdr, devourer and libusb as Play RX builds them: wifi-sdr 9433c1f with Play RX's patches. That commit is
+#     not on wifi-sdr's public branches, so they are taken from Play RX's last release source package
+#     (playrx-source-<version>.tar.gz, from the GitHub release, kept in build\), where they are in place, patched
+#  4. libusb with WinUSB RAW_IO into /opt/arx-libusb (once)
+#  5. cmake + ninja: PlayRX.exe
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+REL=0.9.3.43  # the release whose source package carries the radio libraries
+K=third_party/kepyur
+step() { echo; echo "=== $* ==="; }
+
+step "1/6 toolchain"
+scripts/setup-msys2.sh
+
+step "2/6 kepyur and its patches"
+git submodule update --init "$K"
+PATCHES=(patches/kepyur-00*.patch)
+if git -C "$K" diff --quiet -- native; then
+  for p in "${PATCHES[@]}"; do echo "  $p"; git -C "$K" apply "../../$p"; done
+elif git -C "$K" apply --reverse --check "../../${PATCHES[-1]}" 2>/dev/null; then
+  echo "in place"
+else
+  echo "third_party/kepyur has changes that are not these patches: git -C third_party/kepyur checkout -- native, then run this again"
+  exit 1
+fi
+
+step "3/6 wifi-sdr, devourer, libusb (from the $REL release source package)"
+if grep -qs "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h" && [ -f "$K/third_party/libusb/configure.ac" ]; then
+  echo "in place"
+else
+  mkdir -p build
+  TGZ="build/playrx-source-$REL.tar.gz"
+  [ -s "$TGZ" ] || curl -fL -o "$TGZ" "https://github.com/scerstt/PlayRX/releases/download/v$REL/playrx-source-$REL.tar.gz"
+  rm -rf "$K/third_party/wifi-sdr" "$K/third_party/libusb"
+  mkdir -p "$K/third_party"
+  tar xmzf "$TGZ" -C "$K/third_party" --strip-components=4 \
+    "playrx-source-$REL/third_party/kepyur/third_party/wifi-sdr" "playrx-source-$REL/third_party/kepyur/third_party/libusb"
+  grep -q "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h"
+  echo "taken from $TGZ"
+fi
+
+step "4/6 libusb with WinUSB RAW_IO (for 40 MS/s)"
+OUT=/opt/arx-libusb
+if [ -f $OUT/lib/pkgconfig/libusb-1.0.pc ]; then echo "already built"; else
+  W=$(mktemp -d)
+  cp -r "$K/third_party/libusb" "$W/libusb"
+  (cd "$W/libusb" && ./bootstrap.sh >/dev/null 2>&1 && ./configure --prefix=$OUT --disable-static --enable-shared >/dev/null \
+     && make -j"$(nproc)" >/dev/null && make install >/dev/null)
+  rm -rf "$W"
+  echo "libusb built in $OUT"
+fi
+
+step "5/6 build"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target PlayRX
+
+step "6/6 ready-to-run folder"
+RUN=build/run
+# (Play RX still running from there: its exe can't be replaced, so this build goes beside it in build\run-new)
+if ! { [ ! -e "$RUN/PlayRX.exe" ] || cp build/PlayRX.exe "$RUN/PlayRX.exe" 2>/dev/null; }; then
+  RUN=build/run-new
+  echo "build\\run\\PlayRX.exe is in use: this build goes in build\\run-new"
+fi
+mkdir -p "$RUN/web"
+cp build/PlayRX.exe "$RUN/"
+cp -r web/. "$RUN/web/"
+for f in build/*.dll; do [ -f "$f" ] && cp "$f" "$RUN/"; done
+ldd build/PlayRX.exe | awk '/ucrt64|arx-libusb/ {print $3}' | while read -r dll; do cp -u "$dll" "$RUN/"; done
+echo
+echo "BUILD OK: $(cygpath -w "$ROOT/$RUN/PlayRX.exe")"
