@@ -1,0 +1,102 @@
+diff --git a/native/dsp/acquire.cpp b/native/dsp/acquire.cpp
+index 95bafb5..8a40c7d 100644
+--- a/native/dsp/acquire.cpp
++++ b/native/dsp/acquire.cpp
+@@ -11,6 +11,7 @@ namespace kp {
+ 
+ std::optional<PulseScore> score_pulses(const std::vector<float> &buf, size_t cnt, double fs, float sgn, float thr) {
+   std::vector<double> edges;
++  size_t broad = 0;
+   bool lo = false;
+   size_t ls = 0;
+   for (size_t i = 0; i < cnt; i++) {
+@@ -22,6 +23,7 @@ std::optional<PulseScore> score_pulses(const std::vector<float> &buf, size_t cnt
+       lo = false;
+       const double w = (i - ls) / fs * 1e6;
+       if (w > 3.0 && w < 6.5) edges.push_back(static_cast<double>(ls));
++      else if (w > 20.0 && w < 30.0) broad++;
+     }
+   }
+   if (edges.size() < 30) return std::nullopt;
+@@ -30,7 +32,7 @@ std::optional<PulseScore> score_pulses(const std::vector<float> &buf, size_t cnt
+     const double iv = (edges[k] - edges[k - 1]) / fs * 1e6;
+     if (iv > 62.5 && iv < 65.0) good.push_back(iv);
+   }
+-  PulseScore s{edges.size(), static_cast<float>(good.size()) / (edges.size() - 1), 0};
++  PulseScore s{edges.size(), static_cast<float>(good.size()) / (edges.size() - 1), 0, broad};
+   if (!good.empty()) {
+     std::sort(good.begin(), good.end());
+     s.T_us = good[good.size() / 2];
+diff --git a/native/dsp/acquire.h b/native/dsp/acquire.h
+index c7932e7..8561528 100644
+--- a/native/dsp/acquire.h
++++ b/native/dsp/acquire.h
+@@ -25,6 +25,7 @@ struct PulseScore {
+   size_t pulses;  // pulses of an hsync's length found
+   float score;    // the share of them that came a line after the one before
+   double T_us;    // ... and the line period by those: the one in the middle (0: none did)
++  size_t broad = 0;  // Play RX: pulses of a broad pulse's length (20-30 us: the vertical sync's)
+ };
+ // buf[0..cnt) read with the polarity sgn against the threshold thr. Nothing: fewer than 30 such pulses.
+ std::optional<PulseScore> score_pulses(const std::vector<float> &buf, size_t cnt, double fs, float sgn, float thr);
+diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
+index 1e550c7..5b684b5 100644
+--- a/native/dsp/video.cpp
++++ b/native/dsp/video.cpp
+@@ -521,17 +521,25 @@ private:
+   }
+ 
+   // acquisition: pick polarity + levels + line period from a 60 ms buffer
++  // Play RX: the polarity is a pick between two readings that can both score well: a picture with a bright stripe
++  // of an hsync's width down it (OSD, a pole) reads as a sync the other way up. Where the two are close, the one
++  // with the vertical sync's broad pulses wins, and on re-acquiring (a transmitter that browned out and came back,
++  // a dropout) the polarity of the last lock: the transmitter and the adapter are the same ones.
++  int last_sign = 0;  // the polarity of the last lock (0: none yet)
+   void acquire() {
+-    float best = 0, bt = 0, bb = 0, bs = 0;
++    float best = 0, bt = 0, bb = 0, bs = 0, best_raw = 0;
+     for (float sgn : {+1.f, -1.f}) {
+       if (o.force_invert && sgn > 0) continue;
+       float t, b;
+       if (!levels.survey(acq, acq_n, sgn, t, b)) continue;
+       const std::optional<PulseScore> ps = score_pulses(acq, acq_n, fs, sgn, 0.5f * (t + b));
+       if (!ps) continue;
+-      KP_LOGD("video acq: sign %+.0f tip %.2f blank %.2f, %zu pulses, score %.2f", sgn, t, b, ps->pulses, ps->score);
+-      if (ps->score > best) {  // (so some pulses came a line apart: there is a period)
+-        best = ps->score;
++      KP_LOGD("video acq: sign %+.0f tip %.2f blank %.2f, %zu pulses, score %.2f, %zu broad", sgn, t, b, ps->pulses,
++              ps->score, ps->broad);
++      const float eff = ps->score + (ps->broad >= 3 ? 0.1f : 0.f) + (last_sign != 0 && sgn == static_cast<float>(last_sign) ? 0.15f : 0.f);
++      if (ps->score > 0 && eff > best) {  // (so some pulses came a line apart: there is a period)
++        best = eff;
++        best_raw = ps->score;
+         bs = sgn;
+         bt = t;
+         bb = b;
+@@ -543,7 +551,8 @@ private:
+         T = Tus * 1e-6 * fs;
+       }
+     }
+-    if (best > 0.3f) {
++    if (best_raw > 0.3f) {
++      last_sign = bs > 0 ? 1 : -1;
+       levels.acquired(bs, bt, bb);
+       acquiring = false;
+       line_start = -1;
+@@ -553,7 +562,7 @@ private:
+       if (known && std::fabs(T - *known) < 0.25) T = *known;
+       else hold.forget_period();
+       KP_LOGI("video: acquired, sync %s end, tip %.2f blank %.2f MHz, line %.3f us -> %s, score %.2f",
+-              bs > 0 ? "low" : "high", bt, bb, T / fs * 1e6, std_->name, best);
++              bs > 0 ? "low" : "high", bt, bb, T / fs * 1e6, std_->name, best_raw);
+     }
+     // fpvDROID: a signal too weak for the above is acquired by the fold of its lines (acquire.h)
+     if (acquiring && o.hold)
+@@ -567,6 +576,7 @@ private:
+     if (got.std != std_) set_std(*got.std);
+     T = got.T;
+     levels.set(got.tip, got.blank);  // (measured levels: none of the histogram's after this)
++    last_sign = levels.sign > 0 ? 1 : -1;
+     acquiring = false;
+     acquisitions++;
+     // sample j of the buffer is sample n - 1 - acq_n + j of the signal; an hsync is found a little before where

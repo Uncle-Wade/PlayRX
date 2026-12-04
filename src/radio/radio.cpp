@@ -5,9 +5,17 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 #include "log.h"
 #include "receiver.h"
@@ -460,6 +468,158 @@ void Radio::dsp_loop() {
   }
 }
 
+// IQ capture, for testing the decoder on a real signal (kp_replay, or the decoder's bench tools). Started by a file
+// named capture-iq.txt in the current folder (the app's folder when started from there), which holds how many
+// seconds to take (default 8, at most 60): the first radio that is watching analog video takes them into
+// iq\cap-<date>-<time>-<MHz>.cs16 (path A) and -b.cs16 (path B), int16 I, Q (the 12-bit values x 16, as wsdr_probe
+// writes them), with a .json beside them (sample rate, centre, carrier, banks lost). capture-iq.status says how it
+// is going. The samples are written on a thread of their own; a disk that falls 512 MB behind loses banks (counted
+// in the .json), never the stream.
+namespace {
+struct IqCapture {
+  std::mutex m;
+  std::condition_variable cv;
+  std::deque<std::vector<int16_t>> qa, qb;
+  size_t queued = 0;
+  std::atomic<bool> on{false};
+  bool stop = false;
+  std::thread th;
+  FILE *fa = nullptr, *fb = nullptr;
+  std::string base;
+  uint64_t want = 0, took = 0, lost_banks = 0, last_seq = 0;
+  double fs = 0, centre = 0, shift = 0;
+  std::atomic<int64_t> last_poll_ms{0};
+};
+IqCapture g_cap;
+
+void cap_status(const std::string &text) {
+  std::ofstream f("capture-iq.status", std::ios::trunc);
+  f << text << "\n";
+}
+
+void cap_writer() {
+  for (;;) {
+    std::vector<int16_t> a, b;
+    {
+      std::unique_lock<std::mutex> l(g_cap.m);
+      g_cap.cv.wait(l, [] { return !g_cap.qa.empty() || g_cap.stop; });
+      if (g_cap.qa.empty() && g_cap.stop) break;
+      a = std::move(g_cap.qa.front());
+      b = std::move(g_cap.qb.front());
+      g_cap.qa.pop_front();
+      g_cap.qb.pop_front();
+      g_cap.queued -= (a.size() + b.size()) * 2;
+    }
+    std::fwrite(a.data(), 2, a.size(), g_cap.fa);
+    std::fwrite(b.data(), 2, b.size(), g_cap.fb);
+  }
+  std::fclose(g_cap.fa);
+  std::fclose(g_cap.fb);
+  std::ofstream j(g_cap.base + ".json", std::ios::trunc);
+  char buf[512];
+  std::snprintf(buf, sizeof buf,
+                "{\"sample_rate\": %.0f, \"centre_hz\": %.0f, \"vtx_hz\": %.0f, \"samples\": %llu, \"banks_lost\": %llu, "
+                "\"source\": \"Play RX IQ capture, path A (path B: -b.cs16)\"}\n",
+                g_cap.fs, g_cap.centre, g_cap.centre + g_cap.shift, (unsigned long long)g_cap.took,
+                (unsigned long long)g_cap.lost_banks);
+  j << buf;
+  cap_status("done " + g_cap.base + ".cs16 (" + std::to_string(g_cap.took / g_cap.fs) + " s, banks lost " +
+             std::to_string(g_cap.lost_banks) + ")");
+  KP_LOGI("IQ capture: done, %s.cs16, %.1f s, %llu banks lost", g_cap.base.c_str(), g_cap.took / g_cap.fs,
+          (unsigned long long)g_cap.lost_banks);
+}
+
+// A bank of the stream being watched (the DSP thread of whichever radio has the capture).
+void cap_bank(const void *owner, const std::vector<uint8_t> &data, uint64_t seq, double fs, double centre, double shift) {
+  static const void *s_owner = nullptr;
+  const int64_t t = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (!g_cap.on) {
+    if (t - g_cap.last_poll_ms < 500) return;
+    g_cap.last_poll_ms = t;
+    static std::mutex start_m;
+    std::lock_guard<std::mutex> sl(start_m);
+    if (g_cap.on || !std::filesystem::exists("capture-iq.txt")) return;
+    if (g_cap.th.joinable()) g_cap.th.join();  // (the last one's writer has finished: on is cleared when it is told to stop)
+    double secs = 8;
+    {
+      std::ifstream f("capture-iq.txt");
+      f >> secs;
+      if (!(secs > 0)) secs = 8;
+      secs = std::min(secs, 60.0);
+    }
+    std::error_code ec;
+    std::filesystem::remove("capture-iq.txt", ec);
+    std::filesystem::create_directories("iq", ec);
+    char name[96];
+    const std::time_t now = std::time(nullptr);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &now);
+#else
+    localtime_r(&now, &tm);
+#endif
+    std::snprintf(name, sizeof name, "iq/cap-%04d%02d%02d-%02d%02d%02d-%.0f", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
+                  tm.tm_hour, tm.tm_min, tm.tm_sec, (centre + shift) / 1e6);
+    g_cap.base = name;
+    g_cap.fa = std::fopen((g_cap.base + ".cs16").c_str(), "wb");
+    g_cap.fb = std::fopen((g_cap.base + "-b.cs16").c_str(), "wb");
+    if (!g_cap.fa || !g_cap.fb) {
+      if (g_cap.fa) std::fclose(g_cap.fa);
+      if (g_cap.fb) std::fclose(g_cap.fb);
+      cap_status("error: could not open " + g_cap.base + ".cs16");
+      return;
+    }
+    g_cap.want = static_cast<uint64_t>(secs * fs);
+    g_cap.took = g_cap.lost_banks = 0;
+    g_cap.last_seq = seq - 1;
+    g_cap.fs = fs, g_cap.centre = centre, g_cap.shift = shift;
+    g_cap.stop = false;
+    g_cap.queued = 0;
+    g_cap.th = std::thread(cap_writer);
+    s_owner = owner;
+    g_cap.on = true;
+    cap_status("capturing " + g_cap.base + ".cs16, " + std::to_string(secs) + " s");
+    KP_LOGI("IQ capture: %.0f s of %.1f MHz (%.0f MS/s) into %s.cs16", secs, (centre + shift) / 1e6, fs / 1e6, g_cap.base.c_str());
+  }
+  if (owner != s_owner) return;
+  if (fs != g_cap.fs || centre != g_cap.centre) {  // retuned: the capture ends there
+    g_cap.want = g_cap.took;
+  }
+  if (g_cap.took < g_cap.want) {
+    if (seq != g_cap.last_seq + 1) g_cap.lost_banks += seq - g_cap.last_seq - 1;
+    g_cap.last_seq = seq;
+    const size_t ns = data.size() / 8;
+    std::vector<int16_t> a(2 * ns), bb(2 * ns);
+    const uint8_t *p = data.data();
+    for (size_t i = 0; i < ns; i++) {
+      uint64_t w;
+      std::memcpy(&w, p + 8 * i, 8);
+      a[2 * i] = static_cast<int16_t>(wsdr::la_i(w) * 16);
+      a[2 * i + 1] = static_cast<int16_t>(wsdr::la_q(w) * 16);
+      bb[2 * i] = static_cast<int16_t>((static_cast<int64_t>(w << 28) >> 52) * 16);  // path B: I [35:24], Q [47:36]
+      bb[2 * i + 1] = static_cast<int16_t>((static_cast<int64_t>(w << 16) >> 52) * 16);
+    }
+    std::lock_guard<std::mutex> l(g_cap.m);
+    if (g_cap.queued > (512u << 20)) {
+      g_cap.lost_banks++;
+    } else {
+      g_cap.queued += (a.size() + bb.size()) * 2;
+      g_cap.qa.push_back(std::move(a));
+      g_cap.qb.push_back(std::move(bb));
+      g_cap.took += ns;
+    }
+    g_cap.cv.notify_one();
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> l(g_cap.m);
+    g_cap.stop = true;
+  }
+  g_cap.cv.notify_one();
+  g_cap.on = false;  // (the writer finishes the queue; the next start joins it)
+}
+}  // namespace
+
 void Radio::handle_watch(Bank &b) {
   lowlat_thread();  // the DSP thread
   double req;
@@ -490,6 +650,7 @@ void Radio::handle_watch(Bank &b) {
   // bank, a restart): the decoder must not draw on across the hole as if the samples were continuous
   bool gap = b.seq != _dsp_last_seq + 1;
   _dsp_last_seq = b.seq;
+  cap_bank(this, b.data, b.seq, b.fs, b.centre_hz, b.shift_hz);  // IQ capture (capture-iq.txt), when asked for
   {  // HD (steady picture, channel filter) and Sharp OSD (clean colour at sharp edges, still weave)
     PictureOpts po;
     po.denoise = po.channel_filter = _hd.load();
