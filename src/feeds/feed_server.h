@@ -69,7 +69,17 @@ public:
   }
   int node_clients(int slot) const { return slot >= 1 && slot <= kMaxSlots ? _node_streams[slot].load() : 0; }
 
+  // The OBS pages (/ws/feed?obs=1, sent by pages with body.broadcast): off = they get no pictures, so nothing is
+  // JPEG-encoded for them. The app window and other players are not affected.
+  void set_broadcast(bool on);
+  bool broadcast() const { return _broadcast.load(); }
+
 private:
+  std::atomic<bool> _broadcast{true};
+  // who takes pictures now (WebSocket and MJPEG players, feed nodes; OBS pages only while broadcast()). With none,
+  // push() keeps only a few pictures a second (for /snapshot and the first picture of a new player).
+  std::atomic<int> _viewers{0}, _obs_viewers{0};
+  bool watched() const { return _viewers.load() > 0 || (_broadcast.load() && _obs_viewers.load() > 0); }
   NodeLevels _node_levels;
   NodeStatus _node_status;
   std::function<double()> _node_now;
@@ -92,7 +102,7 @@ private:
   void serve_mjpeg(uintptr_t sock, int slot);
   // /ws/feed?slots=1,2,3: WebSocket, one binary message per new picture: [slot byte][JPEG]. One connection
   // carries any number of pilots (browsers allow only 6 plain HTTP streams per server, WebSockets many more).
-  void serve_ws(uintptr_t sock, const std::string &key, const std::vector<int> &slots);
+  void serve_ws(uintptr_t sock, const std::string &key, const std::vector<int> &slots, bool obs);
   void serve_events(uintptr_t sock, const std::string &key);
   const std::vector<uint8_t> &blank();  // a black JPEG, encoded on first use (on a server thread: COM)
   // The slot's current frame as JPEG (encoding it once per frame, whoever asks first); false if none.
@@ -123,7 +133,7 @@ private:
   std::vector<uintptr_t> _socks;
 };
 
-// JPEG-encode B, G, R, x pixels with Windows' own codec (WIC). quality 0..1.
+// JPEG-encode B, G, R, x pixels (libjpeg-turbo; Windows without it: WIC). quality 0..1.
 bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out);
 
 }  // namespace arx

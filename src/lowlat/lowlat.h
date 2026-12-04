@@ -32,6 +32,7 @@ public:
   int slot() const { return _slot.load(std::memory_order_relaxed); }  // 0 = closed (also after the user closes it)
   void line(int n, const kp::Line &l);  // a decoder thread: a line of slot n's picture
   void clear();                         // the picture to black (a new channel, no signal)
+  void set_wide(bool w) { _wide = w; }  // a 16:9 camera: its picture un-squeezed, black bars above and below
 
   struct Stats {
     bool tearing = false;     // the display takes presents mid-scan (DXGI tearing support)
@@ -49,6 +50,7 @@ private:
   void run();  // the window's thread
 
   std::atomic<int> _slot{0};
+  std::atomic<bool> _wide{false};
   std::thread _th;
   std::atomic<bool> _quit{false}, _running{false};
   void *_hwnd = nullptr;  // HWND (the window thread's)

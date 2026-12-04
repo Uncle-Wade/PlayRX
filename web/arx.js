@@ -60,32 +60,83 @@ export function liveClock(key, el, elapsed_s, running, fmt = clock) {
 }
 
 
+// The OBS switch (the app's top bar). Off: an OBS page (body.broadcast, on its own: not a preview inside the app)
+// goes blank (transparent in OBS) and idle: its animation frames wait, its polls skip, and the app sends it no video.
+// On again: everything resumes at once, without reloading the page (no delay when a scene is switched to).
+const OBS_PAGE = typeof document !== 'undefined' && !!document.body?.classList.contains('broadcast') && window.top === window;
+let obsOff = false;
+const wakers = new Set();  // every(): run now on waking, not at the next tick
+let rafQ = new Map(), rafN = 0, nativeRaf = null;
+export const obsIdle = () => obsOff;
+function setObs(on) {
+  const off = OBS_PAGE && on === false;
+  if (off === obsOff) return;
+  obsOff = off;
+  document.documentElement.style.visibility = off ? 'hidden' : '';
+  document.documentElement.toggleAttribute('data-obs-off', off);  // (the OBS pages' poll reads it)
+  if (!off) {
+    const q = [...rafQ.values()];
+    rafQ = new Map();
+    for (const cb of q) nativeRaf(cb);
+    for (const w of [...wakers]) w();
+  }
+}
+if (OBS_PAGE) {
+  // every page's frame loop (requestAnimationFrame) parks while off: no redraws at all, nothing to change per page
+  nativeRaf = window.requestAnimationFrame.bind(window);
+  const nativeCancel = window.cancelAnimationFrame.bind(window);
+  window.requestAnimationFrame = cb => {
+    if (!obsOff) return nativeRaf(cb);
+    const id = -(++rafN);
+    rafQ.set(id, cb);
+    return id;
+  };
+  window.cancelAnimationFrame = id => (id < 0 ? rafQ.delete(id) : nativeCancel(id));
+}
+
 // OBS pages (body.broadcast) reload themselves when Play League's pages change (an update): an OBS Browser Source
-// keeps running the copy it loaded until it is refreshed by hand, so it would go on showing the old version
+// keeps running the copy it loaded until it is refreshed by hand, so it would go on showing the old version.
+// The same answer carries the OBS switch (a page that missed the event, or one that has no events).
 if (typeof document !== 'undefined' && document.body?.classList.contains('broadcast')) {
   let seen = null;
-  setInterval(async () => {
+  const check = async () => {
     try {
-      const v = (await fetch('/api/uiver', {cache: 'no-store'}).then(r => r.json())).v;
-      if (seen === null) seen = v;
-      else if (v && v !== seen) location.reload();
+      const a = await fetch('/api/uiver', {cache: 'no-store'}).then(r => r.json());
+      if (typeof a.obs === 'boolean') setObs(a.obs);
+      if (seen === null) seen = a.v;
+      else if (a.v && a.v !== seen) location.reload();
     } catch { /* the app restarting: try again */ }
-  }, 5000);
+  };
+  check();
+  setInterval(check, 5000);
 }
 
 // Live events from the engine (/ws/events): fn({type, ...}) for each; reconnects on its own. Types: hello, flow,
-// pass, result, heat, league. Returns {close()}.
+// pass, result, heat, league. Returns {close()}. (The OBS switch's "obs" events are handled here, not passed on.)
 export function events(fn) {
   let ws = null, closed = false;
   function open() {
     if (closed) return;
     ws = new WebSocket(`ws://${location.host}/ws/events`);
-    ws.onmessage = e => { try { fn(JSON.parse(e.data)); } catch { /* not JSON */ } };
+    ws.onmessage = e => {
+      try {
+        const m = JSON.parse(e.data);
+        if (m.type === 'obs') {
+          setObs(m.on);
+          if (OBS_PAGE) return;  // (the app's own pages: passed on, for the top bar's switch)
+        }
+        fn(m);
+      } catch { /* not JSON */ }
+    };
     ws.onclose = () => { if (!closed) setTimeout(open, 1000); };
   }
   open();
+  hearing = true;
   return {close() { closed = true; ws?.close(); }};
 }
+// an OBS page with no events of its own (one pilot's video) still hears the OBS switch at once
+let hearing = false;
+if (OBS_PAGE) setTimeout(() => { if (!hearing) events(() => {}); }, 0);
 
 let toastTimer;
 export function toast(msg) {
@@ -108,15 +159,18 @@ export function ask(o) {
     const bg = document.createElement('div');
     bg.className = 'ask-bg';
     bg.innerHTML = `<div class="ask" role="dialog" aria-modal="true"><h3>${esc(o.title || 'Are you sure?')}</h3>
-      ${o.text ? `<p>${o.text}</p>` : ''}<div class="row" style="justify-content:flex-end">
+      ${o.text ? `<p>${o.text}</p>` : ''}${o.input != null ? `<input class="input" data-a-in value="${esc(o.input)}" maxlength="60" style="width:100%;margin-bottom:var(--s3)">` : ''}<div class="row" style="justify-content:flex-end">
       <button class="btn btn-ghost" data-a="no">${esc(o.cancel || 'Cancel')}</button>
       <button class="btn ${o.danger ? 'btn-danger' : 'btn-primary'}" data-a="yes">${esc(o.ok || 'OK')}</button></div></div>`;
+    // with o.input: a text box, and the answer is its text (false when cancelled or left empty)
+    const inp = () => bg.querySelector('[data-a-in]');
+    const yes = () => (inp() ? inp().value.trim() || false : true);
     const done = v => { bg.remove(); document.removeEventListener('keydown', key, true); resolve(v); };
-    const key = e => { if (e.key === 'Escape') { e.stopPropagation(); done(false); } };
-    bg.addEventListener('click', e => { if (e.target === bg) done(false); const a = e.target.closest('[data-a]'); if (a) done(a.dataset.a === 'yes'); });
+    const key = e => { if (e.key === 'Escape') { e.stopPropagation(); done(false); } else if (e.key === 'Enter' && inp() && document.activeElement === inp()) { e.preventDefault(); done(yes()); } };
+    bg.addEventListener('click', e => { if (e.target === bg) done(false); const a = e.target.closest('[data-a]'); if (a) done(a.dataset.a === 'yes' ? yes() : false); });
     document.addEventListener('keydown', key, true);
     document.body.append(bg);
-    bg.querySelector('[data-a=yes]').focus();
+    if (inp()) { inp().focus(); inp().select(); } else bg.querySelector('[data-a=yes]').focus();
   });
 }
 
@@ -145,12 +199,15 @@ export const cssVar = n => getComputedStyle(document.documentElement).getPropert
 // Live video over one WebSocket for any number of pilots: each message is [slot byte][JPEG]. Draws each
 // picture into the canvas `canvasFor(slot)` returns (CSS object-fit: contain sizes it). Reconnects on its own.
 // Returns {close()}.
+// The app's own pages drop the stream while hidden (the window minimised, another tab): no pictures sent, encoded or
+// decoded for nobody; it comes back when shown. (OBS pages: the OBS switch, at the app's end.)
 export function video(slots, canvasFor) {
   let ws = null, closed = false;
   const busy = new Set();  // slots with a decode in flight: newer pictures replace, never queue
+  const paused = () => !OBS_PAGE && document.hidden;
   function open() {
-    if (closed) return;
-    ws = new WebSocket(`ws://${location.host}/ws/feed?slots=${slots.join(',')}`);
+    if (closed || ws || paused()) return;
+    const me = ws = new WebSocket(`ws://${location.host}/ws/feed?slots=${slots.join(',')}${OBS_PAGE ? '&obs=1' : ''}`);
     ws.binaryType = 'arraybuffer';
     ws.onmessage = async e => {
       const slot = new Uint8Array(e.data, 0, 1)[0];
@@ -175,10 +232,19 @@ export function video(slots, canvasFor) {
       } catch { /* a torn frame */ }
       busy.delete(slot);
     };
-    ws.onclose = () => { if (!closed) setTimeout(open, 1000); };
+    ws.onclose = () => {
+      if (ws === me) ws = null;
+      if (!closed) setTimeout(open, 1000);
+    };
   }
+  const vis = () => {
+    if (!paused()) return open();
+    ws?.close();
+    ws = null;
+  };
+  document.addEventListener('visibilitychange', vis);
   open();
-  return {close() { closed = true; ws?.close(); }};
+  return {close() { closed = true; ws?.close(); document.removeEventListener('visibilitychange', vis); }};
 }
 
 // Multi-select dropdown (design system .dd): a button that opens a list of checkboxes.
@@ -228,10 +294,16 @@ export function multiSelect(host, o) {
 }
 
 // A repeating poll that survives errors and stops when `alive()` turns false.
+// On an OBS page with the OBS switch off it parks, and runs at once when switched on.
 export function every(ms, fn, alive = () => true) {
   let stopped = false;
   (async function loop() {
     if (stopped || !alive()) return;
+    if (obsOff) {
+      const wake = () => { wakers.delete(wake); loop(); };
+      wakers.add(wake);
+      return;
+    }
     try { await fn(); } catch (e) { /* the app may be restarting */ }
     setTimeout(loop, ms);
   })();

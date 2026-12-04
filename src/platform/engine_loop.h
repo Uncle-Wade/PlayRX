@@ -16,6 +16,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "perf.h"
 
 using UINT = unsigned;
 using WPARAM = uintptr_t;
@@ -107,6 +108,7 @@ private:
     std::chrono::steady_clock::time_point next;
   };
   void run() {
+    arx::perf::name_thread("engine");
     std::unique_lock<std::mutex> l(_m);
     while (!_stop) {
       auto next = std::chrono::steady_clock::now() + std::chrono::seconds(1);

@@ -75,6 +75,7 @@ bool g_headless = true;
 #include "lowlat.h"
 #endif
 #include "feed_server.h"
+#include "perf.h"
 #include "log.h"
 #include "radio.h"
 #include "spectrum.h"
@@ -230,7 +231,7 @@ struct Settings {
   int passes = 2;           // gate passes per pilot in the gate check
   // automatic gate tuning: the gate check applies clear-cut suggestions itself (marginal / not picked up, at most
   // twice a pilot, then a recheck) and goes straight to staging once every pilot is good. Off = all by hand.
-  bool auto_gate = true;
+  bool auto_gate = false;
   bool voice = true;        // spoken prompts on this PC
   int volume = 100;         // 0..100
   int rate = 0;             // speech speed -5..5
@@ -275,6 +276,8 @@ struct Settings {
   int64_t pin_league = 0;  // the league pinned to the Dashboard (0 none)
   // OBS scene switching (obs-websocket, built into OBS 28+), driven from the app window
   bool obs_on = false;
+  // the OBS pages (browser sources): off = blank and idle, no video encoded for them (the top bar's OBS switch)
+  bool obs_sources = true;
   std::string obs_url = "ws://localhost:4455";
   // FPV Trackside: every pilot's video as an RTMP stream to rtmp://<host>:<port + slot - 1> (Trackside's RTMP Server
   // sources listen on 19301, 19302, ...)
@@ -290,6 +293,7 @@ struct Settings {
   std::string rh_url = "http://localhost:5000";
   std::string rh_user, rh_pass;  // RH's admin login (race control, frequencies); never sent to the UI
   bool rh_sync = true;           // set RH's node frequencies to the slots' channels
+  std::string rh_skip;           // RH nodes left out (1-based, "3,5"): a faulty node, or one kept for something else
   bool rh_control = true;        // stage / stop RH's race with ours (laps mode)
   // feed node: this PC lends its adapters to a race PC on the network (src/capture/net_feed.h)
   bool node_mode = false;
@@ -388,6 +392,21 @@ arx::VCamWriter g_vcam;  // virtual cameras: every pilot as its own video device
 arx::LowLatWindow g_lowlat;  // low latency mode: one pilot in its own Direct3D window, drawn line by line
 #endif
 arx::Timing g_timing;
+// RotorHazard nodes left out (Settings): "3, 5" -> {3, 5}
+std::vector<int> rh_skip_list(const std::string &s) {
+  std::vector<int> v;
+  for (size_t i = 0; i < s.size();) {
+    if (!std::isdigit(static_cast<unsigned char>(s[i]))) {
+      i++;
+      continue;
+    }
+    const int x = std::atoi(s.c_str() + i);
+    if (x >= 1 && x <= 64 && std::find(v.begin(), v.end(), x) == v.end()) v.push_back(x);
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) i++;
+  }
+  std::sort(v.begin(), v.end());
+  return v;
+}
 
 // A live event for the UI and the overlays (/ws/events): {"type":"...", ...extra}
 [[maybe_unused]] void emit(const char *type, const std::string &extra = {}) {  // (Play RX: nothing to announce)
@@ -425,6 +444,7 @@ struct Slot {
   double mhz = 5769;
   std::string channel;  // the channel the pilot picked ("R7"), "" = whatever the frequency is
   std::string ch() const { return channel_name(mhz, channel); }
+  kp::Kind kind = kp::Kind::Analog;  // the video system its radio decodes (Slots page: Analog / HDZero)
   int64_t pilot_id = 0;  // from the pilot list (a loaded heat); 0 = a name typed into the slot
   // which slot this radio's pictures go to (changes when a warm spare's radio moves to another slot)
   std::shared_ptr<std::atomic<int>> sink = std::make_shared<std::atomic<int>>(0);
@@ -478,6 +498,11 @@ bool rh_only() { return !kRx && g_settings.rh_on && g_settings.timing_only; }
 // feed and gate tuning, so it stays when a warm spare's radio is handed over. An adapter is identified by its USB
 // port (two identical adapters report the same serial), so a choice means "the adapter in that port".
 std::string g_pin[kMaxSlots + 1];
+// Picture shape per slot: 0 auto (16:9 when the camera says so: PAL WSS / NTSC ID-1), 1 4:3, 2 16:9. A 16:9 camera
+// squeezes its picture into the 4:3 frame; slot_frame un-squeezes it, with black bars above and below, in the same
+// frame size (nothing that shows it changes size). g_wide: the shape in force (every tick).
+int g_shape[kMaxSlots + 1] = {};
+std::atomic<bool> g_wide[kMaxSlots + 1];
 // The slot's video from a capture device (a USB video receiver, a capture card): its id, "" = from the adapter.
 // The adapter (if one is free) then only times laps; with RotorHazard timing the slot needs no adapter at all.
 std::string g_vsrc[kMaxSlots + 1];
@@ -531,6 +556,8 @@ std::string adapter_label(const std::string &id) {
   return it != g_adapter_names.end() && !it->second.empty() ? it->second : id;
 }
 void tune_slot(int n);  // (re)tune slot n's radio: video, or timing only (below)
+bool set_slot_kind(int n, kp::Kind k);  // Analog / HDZero (below)
+double hdz_channel_mhz(double mhz);
 
 // ---------------------------------------------------------------- persistence
 // The apps keep their files in the user's profile, %APPDATA%\Play League (or Play RX), because an installed
@@ -605,9 +632,9 @@ void save_settings() {
   std::ostringstream f;
   f << "# AnalogRX settings\nbands=" << s.bands << "\nlan=" << s.lan << "\nguided=" << s.guided << "\nauto_gate=" << s.auto_gate << "\npasses=" << s.passes
     << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nacomb=" << s.acomb << "\nsmooth_lines=" << s.smooth_lines << "\ntwo_core=" << s.two_core << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
-    << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
+    << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_sources=" << s.obs_sources << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
-    << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync
+    << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync << "\nrh_skip=" << s.rh_skip
     << "\nrh_control=" << s.rh_control << "\nrh_mode=" << s.rh_mode << "\nnode_mode=" << s.node_mode << "\nnode_name=" << s.node_name
     << "\nnodes=" << s.nodes << "\nlowlat_solo=" << s.lowlat_solo << "\n";
   write_file_safe(settings_path(), f.str());
@@ -687,6 +714,8 @@ void load_settings() {
       g_settings.quick_cap = v == "1";
     } else if (k == "obs_on") {
       g_settings.obs_on = v == "1";
+    } else if (k == "obs_sources") {
+      g_settings.obs_sources = v == "1";
     } else if (k == "ts_on") {
       g_settings.ts_on = v == "1";
     } else if (k == "ts_host") {
@@ -727,6 +756,8 @@ void load_settings() {
       g_settings.rh_pass = v;
     } else if (k == "rh_sync") {
       g_settings.rh_sync = v == "1";
+    } else if (k == "rh_skip") {
+      g_settings.rh_skip = v;
     } else if (k == "rh_control") {
       g_settings.rh_control = v == "1";
     } else if (k == "rh_mode") {
@@ -747,13 +778,13 @@ std::string settings_json() {
     << ",\"guided\":" << b(s.guided) << ",\"auto_gate\":" << b(s.auto_gate)
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
     << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << b(s.diversity) << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"acomb\":" << b(s.acomb) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"two_core\":" << b(s.two_core) << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
-    << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on)
+    << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on) << ",\"obs_sources\":" << b(s.obs_sources)
     << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
     << ",\"scene_race\":" << q(s.scene_race) << ",\"scene_results\":" << q(s.scene_results)
     << ",\"rh_on\":" << b(s.rh_on)
     << ",\"rh_url\":" << q(s.rh_url) << ",\"rh_user\":" << q(s.rh_user) << ",\"rh_pass_set\":" << b(!s.rh_pass.empty())
-    << ",\"rh_sync\":" << b(s.rh_sync) << ",\"rh_control\":" << b(s.rh_control) << ",\"rh_mode\":" << q(s.rh_mode)
+    << ",\"rh_sync\":" << b(s.rh_sync) << ",\"rh_skip\":" << q(s.rh_skip) << ",\"rh_control\":" << b(s.rh_control) << ",\"rh_mode\":" << q(s.rh_mode)
     << ",\"node_mode\":" << b(s.node_mode) << ",\"node_name\":" << q(s.node_name) << ",\"nodes\":" << q(s.nodes) << "}";
   return o.str();
 }
@@ -868,6 +899,11 @@ void apply_settings(const std::string &body) {
     return v;
   };
   if (jhas(body, "obs_on")) s.obs_on = jbool(body, "obs_on");
+  if (jhas(body, "obs_sources") && jbool(body, "obs_sources") != s.obs_sources) {
+    s.obs_sources = jbool(body, "obs_sources");
+    g_feeds.set_broadcast(s.obs_sources);  // their video stops (or starts) at once
+    g_feeds.publish(std::string("{\"type\":\"obs\",\"on\":") + (s.obs_sources ? "true" : "false") + "}");  // the pages blank / wake
+  }
   if (jhas(body, "obs_url")) {
     const std::string u = line(jstr(body, "obs_url"));
     if (u.compare(0, 5, "ws://") == 0 || u.compare(0, 6, "wss://") == 0) s.obs_url = u;
@@ -906,6 +942,11 @@ void apply_settings(const std::string &body) {
   if (jhas(body, "rh_user")) rh_changed = true, s.rh_user = line(jstr(body, "rh_user"));
   if (jhas(body, "rh_pass")) rh_changed = true, s.rh_pass = line(jstr(body, "rh_pass"));
   if (jhas(body, "rh_sync")) s.rh_sync = jbool(body, "rh_sync");
+  if (jhas(body, "rh_skip")) {  // only node numbers: "3, 5" -> "3,5"
+    std::string v;
+    for (const auto &x : rh_skip_list(jstr(body, "rh_skip"))) v += (v.empty() ? "" : ",") + std::to_string(x);
+    s.rh_skip = v;
+  }
   if (jhas(body, "rh_control")) s.rh_control = jbool(body, "rh_control");
   if (jhas(body, "rh_mode")) s.rh_mode = jstr(body, "rh_mode") == "crossings" ? "crossings" : "laps";
   if (rh_changed) rh_apply();
@@ -935,14 +976,15 @@ void save_pilots() {
   std::ostringstream f;
   f << "# AnalogRX pilots: slot<TAB>name<TAB>MHz<TAB>timing input (0 A, 1 B, 2 best)<TAB>enter dB<TAB>exit dB<TAB>min lap s"
        "<TAB>smoothing ms<TAB>gain dB (-1 AGC)<TAB>channel<TAB>threshold mode (0 fixed, 1 relative)<TAB>rise dB<TAB>hysteresis dB"
-       "<TAB>pilot list id (0 none)<TAB>chosen adapter (USB port, empty = auto)<TAB>video device (empty = the adapter)\n";
+       "<TAB>pilot list id (0 none)<TAB>chosen adapter (USB port, empty = auto)<TAB>video device (empty = the adapter)"
+       "<TAB>video system (analog / hdzero)\n";
   for (int i = 1; i <= kMaxSlots; i++)
     if (active(i)) {
       const arx::GateConfig c = g_timing.config(i);
       f << i << "\t" << g_app.slots[i]->name << "\t" << g_app.slots[i]->mhz << "\t" << c.path << "\t" << c.enter_db
         << "\t" << c.exit_db << "\t" << c.min_lap_s << "\t" << c.smooth_ms << "\t" << c.gain_db << "\t"
         << g_app.slots[i]->channel << "\t" << c.mode << "\t" << c.rise_db << "\t" << c.hyst_db << "\t"
-        << g_app.slots[i]->pilot_id << "\t" << g_pin[i] << "\t" << g_vsrc[i] << "\n";
+        << g_app.slots[i]->pilot_id << "\t" << g_pin[i] << "\t" << g_vsrc[i] << "\t" << kp::kind_name(g_app.slots[i]->kind) << "\t" << g_shape[i] << "\n";
     }
   write_file_safe(config_path(), f.str());
 }
@@ -1001,6 +1043,8 @@ void load_pilots() {
     g_pin[n] = col.size() >= 15 ? col[14] : "";
     g_vsrc[n] = col.size() >= 16 ? col[15] : "";
     g_ext[n] = !g_vsrc[n].empty();
+    s->kind = col.size() >= 17 && col[16] == "hdzero" ? kp::Kind::Hdz : kp::Kind::Analog;
+    g_shape[n] = col.size() >= 18 ? std::clamp(std::atoi(col[17].c_str()), 0, 2) : 0;
     s->cfg_seen = s->cfg_saved = g_timing.config_version(n);
     g_app.slots[n] = std::move(s);
   }
@@ -1026,12 +1070,43 @@ void publish_info(int n) {
 }
 
 // One picture of slot n (BGRX) to everyone who shows or sends it.
+// A 16:9 camera (g_wide): the picture is un-squeezed into the middle 3/4 of the frame's height, black above and
+// below, so every view, recording and output keeps its 4:3 size and shows the picture 16:9. (The Trackside stream
+// gets the squeezed picture and makes its own 16:9 frame from it.)
 void slot_frame(int n, const uint8_t *bgrx, int w, int h) {
-  g_feeds.push(n, bgrx, w, h);
-  g_live.frame(n, bgrx, w, h);  // the same for the Trackside stream (only when it is on)
+  const bool wide = n >= 1 && n <= kMaxSlots && g_wide[n].load(std::memory_order_relaxed) && w >= 2 && h >= 8;
+  const uint8_t *pic = bgrx;
+  if (wide) {
+    thread_local std::vector<uint8_t> lb;
+    const size_t row = static_cast<size_t>(w) * 4;
+    lb.assign(row * h, 0);
+    const int ph = (h * 3 / 4) & ~1, y0 = ((h - ph) / 2) & ~1;
+    for (int y = 0; y < ph; y++) {
+      const float fy = (y + 0.5f) * h / ph - 0.5f;
+      const int a = std::clamp(static_cast<int>(fy), 0, h - 2);
+      const int t = static_cast<int>(std::clamp(fy - a, 0.f, 1.f) * 256.f + 0.5f);
+      const uint8_t *r0 = bgrx + row * a, *r1 = r0 + row;
+      uint8_t *d = lb.data() + row * (y0 + y);
+      for (size_t i = 0; i < row; i++) d[i] = static_cast<uint8_t>((r0[i] * (256 - t) + r1[i] * t + 128) >> 8);
+    }
+    pic = lb.data();
+  }
+  g_feeds.push(n, pic, w, h);
+  g_live.frame(n, bgrx, w, h, wide);  // the same for the Trackside stream (only when it is on)
 #ifdef _WIN32
-  g_vcam.frame(n, bgrx, w, h);  // the virtual camera (a copy into shared memory)
+  g_vcam.frame(n, pic, w, h);  // the virtual camera (a copy into shared memory)
 #endif
+}
+
+// Slot n's picture shape in force: 16:9 when chosen, or (Auto) when its analog camera sends the 16:9 signal.
+void update_wide(int n) {
+  const Slot *s = g_app.slots[n].get();
+  bool w = false;
+  if (s && s->kind == kp::Kind::Analog) {
+    if (g_shape[n] == 2) w = true;
+    else if (g_shape[n] == 0 && !ext_video(n) && s->rx.radio && !s->rx.opening) w = jnum(s->rx.status, "wide", -1) == 1;
+  }
+  if (g_wide[n].exchange(w) != w) KP_LOGI("pilot %d: picture %s", n, w ? "16:9" : "4:3");
 }
 
 // The decoder threads' frame sink for slot n: RGBA -> BGRX into the feed store.
@@ -1076,6 +1151,7 @@ bool g_solo_idled[kMaxSlots + 1] = {};
 void lowlat_tick() {
 #ifdef _WIN32
   const int L = g_lowlat.slot();
+  g_lowlat.set_wide(L >= 1 && L <= kMaxSlots && g_wide[L].load());
   for (int i = 1; i <= kMaxSlots; i++) {
     Slot *s = g_app.slots[i].get();
     kp::Radio *r = s && s->rx.radio && !s->rx.opening && s->rx.radio->is_open() ? s->rx.radio.get() : nullptr;
@@ -1165,7 +1241,8 @@ void net_tick() {
                 [i](const std::vector<arx::LevelPoint> &pts) { if (!parked(i)) g_timing.add_levels(i, pts); });
       }
     } else if (!want.empty() && s) {
-      f.set_pilot(s->name, s->mhz, s->ch(), g_timing.config(i).gain_db);  // the node retunes when the pilot, channel or gain changes
+      // the node retunes when the pilot, channel, gain or video system changes
+      f.set_pilot(s->name, s->mhz, s->ch(), g_timing.config(i).gain_db, s->kind == kp::Kind::Hdz);
     }
   }
 }
@@ -1209,6 +1286,7 @@ int node_feed(const std::string &key, const std::string &body) {
   const int n = add_pilot(nm, jnum(body, "mhz"), jstr(body, "channel"), 0);
   if (n) {
     g_node_key[n] = key, g_node_idle[n] = 0;
+    set_slot_kind(n, jstr(body, "system") == "hdzero" ? kp::Kind::Hdz : kp::Kind::Analog);
     node_gain(n, body);
     KP_LOGI("feed node: slot %d to %s (%s)", n, key.c_str(), nm.c_str());
   }
@@ -1341,6 +1419,7 @@ void refresh_adapters() {
 void start_open(Rx &rx, const arx::AdapterInfo &a, kp::FrameSink sink, int which, kp::LineSink lines = {}) {
   if (rx.opener.joinable()) rx.opener.join();
   rx.radio = std::make_unique<kp::Radio>(std::move(sink), std::move(lines));
+  rx.radio->set_tag(which ? "slot " + std::to_string(which) : "scanner");  // its threads' names (the CPU readout)
   rx.adapter = a.id();
   rx.error.clear();
   rx.opening = true;
@@ -1596,7 +1675,11 @@ int add_pilot(const std::string &name, double mhz, const std::string &channel, i
   s->name = clean_name(nm);
   if (s->name.empty()) s->name = "Pilot " + std::to_string(n);
   s->pilot_id = pilot_id;
-  const double f = mhz > 0 ? mhz : 5658;
+  double f = mhz > 0 ? mhz : 5658;
+  if (s->kind == kp::Kind::Hdz && hdz_channel_mhz(f) != f) {  // an HDZero slot: Raceband only
+    KP_LOGW("pilot %d: %.0f MHz is not a Raceband channel; HDZero slot moved to %.0f MHz", n, f, hdz_channel_mhz(f));
+    f = hdz_channel_mhz(f);
+  }
   if (f != s->mhz) {
     s->mhz = f;
     tune_slot(n);
@@ -1626,13 +1709,18 @@ bool update_pilot(int n, const std::string &body) {
     const std::string nm = clean_name(jstr(body, "name"));
     if (!nm.empty()) s->name = nm, s->pilot_id = jhas(body, "pilot_id") ? s->pilot_id : 0;  // typed: a guest
   }
+  if (jhas(body, "system")) {  // "analog" / "hdzero"
+    const bool changed = set_slot_kind(n, jstr(body, "system") == "hdzero" ? kp::Kind::Hdz : kp::Kind::Analog);
+    if (changed) publish_info(n);
+  }
   if (jhas(body, "mhz")) {
-    const double mhz = jnum(body, "mhz");
+    double mhz = jnum(body, "mhz");
+    if (s->kind == kp::Kind::Hdz) mhz = hdz_channel_mhz(mhz);  // HDZero: Raceband only
     if (mhz > 5000 && mhz < 6100 && mhz != s->mhz) {
       s->mhz = mhz;
       tune_slot(n);
     }
-    s->channel = channel_name(s->mhz, jstr(body, "channel"));
+    s->channel = channel_name(s->mhz, s->kind == kp::Kind::Hdz ? "" : jstr(body, "channel"));
   }
   if (jhas(body, "video")) {  // "" = from the adapter, else a capture device id
     const std::string v = jstr(body, "video");
@@ -1646,6 +1734,12 @@ bool update_pilot(int n, const std::string &body) {
       capture_tick();
       assign_adapters();
     }
+  }
+  if (jhas(body, "shape")) {  // picture shape: 0 auto, 1 4:3, 2 16:9
+    const int sh = std::clamp(static_cast<int>(jnum(body, "shape")), 0, 2);
+    if (sh != g_shape[n]) KP_LOGI("pilot %d: picture %s", n, sh == 2 ? "16:9" : sh == 1 ? "4:3" : "auto");
+    g_shape[n] = sh;
+    update_wide(n);
   }
   if (jhas(body, "adapter")) {  // "" = Auto, else a USB port id
     const std::string a = jstr(body, "adapter");
@@ -1665,6 +1759,7 @@ bool remove_pilot(int n) {
   if (n < 1 || n > kMaxSlots || !active(n)) return false;
   park(n, true);  // the radio keeps running as a spare; the next pilot here starts from default gate settings
   g_pin[n].clear();
+  g_shape[n] = 0;
   g_vsrc[n].clear();
   g_ext[n] = false;
   g_cap[n].stop();
@@ -1715,6 +1810,7 @@ void poll_status() {
         refresh_adapters();
       }
     }
+    update_wide(i);
     publish_info(i);
   }
   if (g_app.scanner.radio && !g_app.scanner.opening) {
@@ -1819,8 +1915,34 @@ void tune_slot(int n) {
     if (s->lead != 0 && s->lead != n) return;  // timed by another slot's radio
     s->rx.radio->time_channels(timed_channels(n));  // (USB video pilot: just its own channel)
   } else {
-    s->rx.radio->watch(s->mhz * 1e6);
+    s->rx.radio->watch(s->mhz * 1e6, s->kind);
   }
+}
+
+// HDZero transmits on Raceband only (R1..R8): the nearest of those to mhz.
+double hdz_channel_mhz(double mhz) {
+  static const double r[8] = {5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917};
+  double best = r[0];
+  for (double f : r)
+    if (std::fabs(f - mhz) < std::fabs(best - mhz)) best = f;
+  return best;
+}
+
+// Slot n's video system (the Slots page's Analog / HDZero, or a quad profile's). HDZero moves the slot onto the
+// nearest Raceband channel. True if it changed (the radio retuned).
+bool set_slot_kind(int n, kp::Kind k) {
+  Slot *s = n >= 1 && n <= kMaxSlots ? g_app.slots[n].get() : nullptr;
+  if (!s) return false;
+  bool changed = s->kind != k;
+  s->kind = k;
+  if (k == kp::Kind::Hdz) {
+    const double f = hdz_channel_mhz(s->mhz);
+    if (f != s->mhz) s->mhz = f, s->channel = channel_name(f, ""), changed = true;
+  }
+  if (!changed) return false;
+  KP_LOGI("pilot %d: %s video on %s", n, k == kp::Kind::Hdz ? "HDZero" : "analog", s->ch().c_str());
+  tune_slot(n);
+  return true;
 }
 
 // How far apart (lowest to highest) the pilots on one adapter may be: ~64 MHz, or 76 MHz with the experimental
@@ -2162,6 +2284,7 @@ std::string state_json() {
     if (s) {
       const std::string &j = s->rx.status;
       o << ",\"name\":" << q(s->name) << ",\"pilot_id\":" << s->pilot_id << ",\"mhz\":" << num(s->mhz) << ",\"channel\":" << q(s->ch())
+        << ",\"system\":" << q(kp::kind_name(s->kind))
         << ",\"state\":" << q(slot_state(*s)) << ",\"error\":" << q(s->rx.error)
         << ",\"adapter\":" << q(g_settings.timing_only && s->lead > 0 && s->lead != i && g_app.slots[s->lead] ? g_app.slots[s->lead]->rx.adapter : s->rx.adapter)
         << ",\"timing_only\":" << (g_settings.timing_only ? "true" : "false") << ",\"timed_by\":" << (g_settings.timing_only ? s->lead : 0)
@@ -2169,6 +2292,7 @@ std::string state_json() {
         << ",\"video_error\":" << q(net_video(i) ? g_net[i].error() : g_vsrc[i].empty() || g_cap[i].running() ? "" : g_cap[i].error())
         << ",\"node_streams\":" << g_feeds.node_clients(i) << ",\"node_lent\":" << (g_node_key[i].empty() ? "false" : "true")
         << ",\"share_note\":" << q(share_note(i)) << ",\"pin\":" << q(g_pin[i]) << ",\"video\":" << q(g_vsrc[i])
+        << ",\"shape\":" << g_shape[i] << ",\"wide\":" << (g_wide[i].load() ? "true" : "false") << ",\"wide_signal\":" << num(jnum(j, "wide", -1), 0)
         << ",\"fps\":" << num(jnum(j, "fps"), 0) << ",\"lock\":" << num(jnum(j, "lock"), 2)
         << ",\"std\":" << q(jstr(j, "std")) << ",\"colour\":" << (jbool(j, "colour") ? "true" : "false")
         << ",\"gain_db\":" << num(s->gain_applied, 0) << ",\"url\":" << q(g_feeds.url(i))
@@ -2176,6 +2300,10 @@ std::string state_json() {
         << ",\"snr_b\":" << num(jnum(j, "snr_b", -99), 1) << ",\"snr_c\":" << num(jnum(j, "snr_c", -99), 1)
         << ",\"b_share\":" << num(jnum(j, "b_share"), 2) << ",\"a_fade\":" << num(jnum(j, "a_fade"), 3)
         << ",\"rescued\":" << num(jnum(j, "rescued"), 2) << ",\"coherence\":" << num(jnum(j, "coherence"), 2) << "}";
+        if (s->kind == kp::Kind::Hdz)  // HDZero: its signal quality (EVM, more negative is better) and the gain it runs at
+          o << ",\"hdz\":{\"evm\":" << num(jnum(j, "evm_db"), 1) << ",\"gain\":" << num(jnum(j, "gain_db", -1), 0)
+            << ",\"level\":" << num(jnum(j, "level"), 0) << ",\"sync\":" << (jbool(j, "sync") ? "true" : "false")
+            << ",\"fc\":" << q(jstr(j, "fc")) << "}";
         o << ",\"glitches\":{\"restarts\":" << num(jnum(j, "restarts"), 0) << ",\"rephases\":" << num(jnum(j, "rephases"), 0)
           << ",\"lost\":" << num(jnum(j, "losses"), 0) << ",\"clicks\":" << num(jnum(j, "clicks_repaired"), 0) << ",\"mended\":" << num(jnum(j, "lines_kept"), 0) << "}";
     }
@@ -2361,6 +2489,10 @@ bool api(const std::string &method, const std::string &full, const std::string &
     out = g_timing.config_json(n);
     return true;
   }
+  if (get && path == "/api/perf") {  // where the CPU goes: each named thread's share of a core (the Log page)
+    out = arx::perf::json();
+    return true;
+  }
   if (get && path == "/api/uiver") {  // the pages' version: OBS sources reload themselves when it changes (an update)
     long long newest = std::numeric_limits<long long>::min();  // libstdc++'s file clock counts from 2174: times are negative
     std::error_code ec;
@@ -2368,7 +2500,8 @@ bool api(const std::string &method, const std::string &full, const std::string &
       const auto t = f.last_write_time(ec);
       if (!ec) newest = std::max<long long>(newest, static_cast<long long>(t.time_since_epoch().count()));
     }
-    out = std::string("{\"v\":") + q(std::string(kVersion) + "-" + std::to_string(newest)) + "}";
+    // + the OBS switch (the pages also hear it at once as an "obs" event; this catches a page that missed it)
+    out = std::string("{\"v\":") + q(std::string(kVersion) + "-" + std::to_string(newest)) + ",\"obs\":" + (g_settings.obs_sources ? "true" : "false") + "}";
     return true;
   }
   if (get && path == "/api/log") {
@@ -2656,6 +2789,12 @@ int main(int argc_in, char **argv_in) {
 #ifdef ANALOGRX_SIM
   g_app.sim = true;
 #endif
+  // this thread: the window (WebView2 host) and, on Windows, the engine (its timers and messages)
+#ifdef _WIN32
+  arx::perf::name_thread("window + engine");
+#else
+  arx::perf::name_thread("window");
+#endif
 #ifdef _WIN32
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -2802,6 +2941,7 @@ int main(int argc_in, char **argv_in) {
 
   live_apply();
   g_feeds.set_handler(api);
+  g_feeds.set_broadcast(g_settings.obs_sources);
   // feed node: each slot's gate levels and status for a race PC streaming it (/node/stream/N)
   g_feeds.set_node(
       [](int slot, double &cursor, std::vector<uint8_t> &out) {

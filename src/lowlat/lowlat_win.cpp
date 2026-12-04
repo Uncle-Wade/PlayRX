@@ -6,6 +6,7 @@
 // display: when the compositor is in the way (a window) it is one refresh behind at most; full screen, the
 // display shows each present as it scans.
 #include "lowlat.h"
+#include "perf.h"
 
 #include <windows.h>
 #include <d3d11.h>
@@ -191,6 +192,7 @@ LowLatWindow::Stats LowLatWindow::stats() {
 }
 
 void LowLatWindow::run() {
+  arx::perf::name_thread("low latency window");
   auto fail = [this](const std::string &e) {
     KP_LOGE("low latency window: %s", e.c_str());
     std::lock_guard<std::mutex> l(_m);
@@ -497,12 +499,12 @@ void LowLatWindow::run() {
       }
     }
 
-    // draw: the picture 4:3 in the middle, black around it
+    // draw: the picture 4:3 in the middle, black around it (a 16:9 camera: 16:9 inside that 4:3 box)
     if (rtv) {
       RECT cr;
       GetClientRect(hwnd, &cr);
       const float W = static_cast<float>(std::max<LONG>(cr.right, 1)), H = static_cast<float>(std::max<LONG>(cr.bottom, 1));
-      const float pw = std::min(W, H * 4.f / 3.f), ph = pw * 3.f / 4.f;
+      const float pw = std::min(W, H * 4.f / 3.f), ph = pw * (_wide.load() ? 9.f / 16.f : 3.f / 4.f);
       const float black[4] = {0, 0, 0, 1};
       ctx->OMSetRenderTargets(1, &rtv, nullptr);
       ctx->ClearRenderTargetView(rtv, black);

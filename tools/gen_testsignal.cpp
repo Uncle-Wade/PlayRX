@@ -1,7 +1,10 @@
 // gen_testsignal: a synthetic analog FPV transmitter as raw IQ, for testing without an adapter.
 //
 //   gen_testsignal OUT [--mhz 5769] [--centre MHZ (default --mhz)] [--frames 30] [--dev 8] [--cnr 25] [--pal]
-//                  [--label R4]
+//                  [--label R4] [--wss]
+//
+// --wss: the camera says "16:9 squeezed into 4:3": PAL WSS (bits 0-3 = 1110) / NTSC ID-1 (bit 1 set, CRC-6) on a
+// line above the picture.
 //
 // Writes OUT.cs16 (int16 I,Q at 40 MS/s, 12-bit values << 4, like wsdr_probe) and OUT.json
 // (sample_rate, centre_hz), which kp_replay and kepyur's simulated receiver (KP_SIM_FILE) read.
@@ -91,7 +94,7 @@ int main(int argc, char **argv) {
   const std::string out = argv[1];
   double vtx_mhz = 5769, centre_mhz = NAN, dev_mhz = 8, cnr_db = 25;
   int frames = 30;
-  bool pal = false;
+  bool pal = false, wss = false;
   std::string label;  // big text over the bars (a channel name), so feeds are easy to tell apart
   for (int i = 2; i < argc; i++) {
     const std::string k = argv[i];
@@ -102,6 +105,7 @@ int main(int argc, char **argv) {
     else if (k == "--dev") dev_mhz = v();
     else if (k == "--cnr") cnr_db = v();
     else if (k == "--pal") pal = true;
+    else if (k == "--wss") wss = true;
     else if (k == "--label" && i + 1 < argc) label = argv[++i];
     else { std::fprintf(stderr, "unknown option %s\n", k.c_str()); return 2; }
   }
@@ -154,6 +158,34 @@ int main(int argc, char **argv) {
       const int line_h = is_line_start ? k : k - 1;           // half-line where this line started
       if (tl < 4.7) {
         ire = -40;
+      } else if (wss && (pal ? field == 0 && line_h == S.first_active - 2 : line_h == S.first_active - 4) && tl >= 11.0) {
+        // the widescreen signal, 70 IRE for a 1
+        static const std::vector<int> elems = [] {  // PAL: 5 MHz elements: run-in, start code, 14 biphase bits
+          std::vector<int> e;
+          for (char c : std::string("11111000111000111000111000111" "000111100011110000011111")) e.push_back(c == '1');
+          const int bits[14] = {1, 1, 1, 0};  // 16:9 full format
+          for (int b : bits) for (int j = 0; j < 6; j++) e.push_back(b ? j < 3 : j >= 3);
+          return e;
+        }();
+        static const std::vector<int> id1 = [] {  // NTSC ID-1: reference 1 0, bit 1 = 16:9, CRC-6 over bits 1-14
+          std::vector<int> b(22, 0);
+          b[0] = 1, b[2] = 1;
+          unsigned crc = 0x3f;
+          for (int i = 2; i < 16; i++) {
+            const unsigned fb = ((crc >> 5) & 1u) ^ static_cast<unsigned>(b[i]);
+            crc = (crc << 1) & 0x3fu;
+            if (fb) crc ^= 0x03u;
+          }
+          for (int i = 0; i < 6; i++) b[16 + i] = (crc >> (5 - i)) & 1;
+          return b;
+        }();
+        if (pal) {
+          const int e = static_cast<int>((tl - 11.0) / 0.2);
+          ire = e < static_cast<int>(elems.size()) && elems[e] ? 70 : 0;
+        } else {
+          const int e = static_cast<int>((tl - 11.2) / (8e6 / S.fsc));
+          ire = tl >= 11.2 && e < 22 && id1[e] ? 70 : 0;
+        }
       } else if (tl >= 5.3 && tl < 5.3 + 2.25) {
         // colour burst, 20 IRE along -U (NTSC); PAL swings +-135 deg line by line
         const double ph = pal ? ((line_h / 2) % 2 ? 0.75 * M_PI : 1.25 * M_PI) : M_PI;

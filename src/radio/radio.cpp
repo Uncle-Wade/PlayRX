@@ -1,5 +1,6 @@
 #include "radio.h"
 #include "mmcss.h"
+#include "perf.h"
 
 #include <algorithm>
 #include <chrono>
@@ -48,6 +49,14 @@ void boost_thread(const char *what) {
   const int rc = setpriority(PRIO_PROCESS, tid, -10);
   KP_LOGI("radio: %s thread %d nice -10: %s", what, tid, rc == 0 ? "ok" : "refused");
 #endif
+}
+
+// The decoder's own threads, at their start: "decode 2" (two-core decoding) raised like the decoding thread, as
+// before; each named after its radio ("slot 2 decode 2", "slot 2 pictures") for the CPU readout.
+void decoder_thread(const char *what) {
+  if (std::strcmp(what, "decode 2") == 0) boost_thread(what);
+  const char *tag = thread_tag();
+  arx::perf::name_thread(std::string(tag ? tag : "radio") + " " + what);
 }
 
 std::vector<double> scan_plan() {
@@ -122,7 +131,7 @@ void Radio::open(int bus, const std::string &port) {
   _rx = std::move(rx);
   _ddropped = 0;
   _dsp = std::thread([this] { dsp_loop(); });
-  kp::set_thread_hook(boost_thread);  // two-core decoding: the second decoding thread raised like this one
+  kp::set_thread_hook(decoder_thread);  // two-core decoding: the second decoding thread raised like this one; names
   _decoder = std::thread([this] { decode_loop(); });
   _rx->start([this](const uint8_t *b, size_t n, const wsdr::BankMeta &m) {
     on_bank(b, n, m.seq, m.gen, m.fs, m.centre_hz, m.shift_hz);
@@ -140,6 +149,7 @@ void Radio::close() {
     std::lock_guard<std::mutex> l(_dqm);
     _dq.clear();
   }
+  stop_hdz();
   _fe.reset();
   if (_rx) {
     _rx->close();
@@ -159,6 +169,11 @@ void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, doub
   if (!boosted) {
     boosted = true;
     boost_thread("usb stream");
+#ifdef ANALOGRX_SIM
+    arx::perf::name_thread(_tag + " sim signal");  // the simulator makes the radio signal on this thread
+#else
+    arx::perf::name_thread(_tag + " usb");
+#endif
   }
   lowlat_thread();
   std::vector<uint8_t> v;
@@ -206,12 +221,13 @@ bool Radio::set_offset_tuning(bool on) {
   return true;
 }
 
-void Radio::tune(double hz, int rate_sel, bool watching) {
+void Radio::tune(double hz, int rate_sel, bool watching, bool hdz) {
   wsdr::RxSettings s = _rx->settings();
   s.freq = hz;
   {
     std::lock_guard<std::mutex> l(_m);
-    s.centre = watching && _offset ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel)) : 0;
+    // HDZero fills 23.4 MHz of the 40: it stays in the middle (its decoder takes the chip's small DC offset)
+    s.centre = watching && _offset && !hdz ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel)) : 0;
   }
   if (s.centre > 0) KP_LOGI("radio: hardware centre %.0f MHz (pilot %+.1f MHz beside it, off the DC point)", s.centre / 1e6, (hz - s.centre) / 1e6);
   s.rate_sel = rate_sel;
@@ -221,6 +237,7 @@ void Radio::tune(double hz, int rate_sel, bool watching) {
     std::lock_guard<std::mutex> l(_m);
     s.agc = _gain_db < 0;
     if (_gain_db >= 0) s.gain_db = _gain_db;
+    if (hdz) s.agc = false, s.gain_db = _hgain;  // HDZero: its own gain (the chip's AGC steps upset its equalizer)
   }
   _rx->set(s);
   std::lock_guard<std::mutex> l(_m);
@@ -242,11 +259,17 @@ void Radio::time_channels(const std::vector<double> &hz) {
   _mode_epoch++;
 }
 
-void Radio::watch(double hz) {
+void Radio::watch(double hz, Kind kind) {
   std::lock_guard<std::mutex> l(_m);
   _watch_hz = hz;
+  _watch_kind = kind;
   _mode = Mode::Watch;
   _mode_epoch++;
+}
+
+Kind Radio::watch_kind() const {
+  std::lock_guard<std::mutex> l(_m);
+  return _watch_kind;
 }
 
 void Radio::idle() {
@@ -298,6 +321,7 @@ void Radio::unpack_b(const Bank &b, std::vector<cf> &out) {
 
 void Radio::dsp_loop() {
   boost_thread("dsp");
+  arx::perf::name_thread(_tag + " demod");
   Bank b;
   _load_t0_ms = now_ms();
   while (!_stop) {
@@ -328,7 +352,24 @@ void Radio::dsp_loop() {
       // a mode change: set the radio up for it (a new watch builds a new decoder)
       _fe.reset();
       _fe_gen = ~0u;
+      reset_hdz();
+      _live_kind = Kind::Analog;
+      _lv_comp_db = _lv_comp_next = 0;
+      _lv_comp_delay = 0;
       if (mode == Mode::Watch) {
+        std::lock_guard<std::mutex> l(_m);
+        _live_kind = _watch_kind;
+      }
+      if (mode == Mode::Watch && _live_kind == Kind::Hdz) {
+        double hz;
+        {
+          std::lock_guard<std::mutex> l(_m);
+          hz = _watch_hz;
+        }
+        begin_watch_hdz();
+        KP_LOGI("radio: watch %.3f MHz as HDZero at 40 MS/s, gain %.0f dB", hz / 1e6, _hgain);
+        tune(hz, 1, true, true);
+      } else if (mode == Mode::Watch) {
         double hz;
         {
           std::lock_guard<std::mutex> l(_m);
@@ -376,7 +417,10 @@ void Radio::dsp_loop() {
       }
     }
     switch (mode) {
-    case Mode::Watch: handle_watch(b); break;
+    case Mode::Watch:
+      if (_live_kind == Kind::Hdz) handle_watch_hdz(b);
+      else handle_watch(b);
+      break;
     case Mode::Scan: handle_scan(b); break;
     case Mode::Timing: handle_timing(b); break;
     case Mode::Idle: break;
@@ -392,7 +436,15 @@ void Radio::dsp_loop() {
       _load = _busy_s / ((t - _load_t0_ms) / 1000.0);
       _busy_s = 0;
       _load_t0_ms = t;
-      if (++_status_ticks % 5 == 0 && _mode == Mode::Watch)
+      if (++_status_ticks % 5 == 0 && _mode == Mode::Watch && _watch_kind == Kind::Hdz)
+        KP_LOGI("status: watch %.1f MHz HDZero, cpu dsp %.0f%% front end %.0f%% equalize+decode %.0f%%, dropped usb %llu "
+                "front end %llu equalize %llu, restarts %llu, %s carrier %.0f Hz clock %.1f ppm evm %.1f dB, fps %.0f, "
+                "gain %.0f dB level %.0f", _watch_hz / 1e6, _load * 100, _hfload * 100, _heload * 100,
+                (unsigned long long)_dropped.load(), (unsigned long long)_hfdropped.load(),
+                (unsigned long long)_hedropped.load(), (unsigned long long)(_rx ? _rx->status().restarts : 0),
+                _hstat.locked ? "locked" : "searching", _hstat.carrier_hz, _hstat.clock_ppm, _hstat.evm_db, _hfps,
+                _hgain_status, _hlevel_rms);
+      else if (_status_ticks % 5 == 0 && _mode == Mode::Watch)
         KP_LOGI("status: watch %.1f MHz, cpu demod %.0f%% decode %.0f%%, dropped usb %llu decode %llu, restarts %llu, "
                 "%s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu", _watch_hz / 1e6, _load * 100, _dload * 100,
                 (unsigned long long)_dropped.load(), (unsigned long long)_ddropped.load(),
@@ -496,6 +548,8 @@ void Radio::measure(const Bank &b) {
     pa += ai * ai + aq * aq;
     pb += bi * bi + bq * bq;
   }
+  // HDZero: the gain moves with the signal; the levels stay on the gate gain's scale (a change lands ~6 banks on)
+  if (_lv_comp_delay > 0 && --_lv_comp_delay == 0) _lv_comp_db = _lv_comp_next;
   if (_lv_n == 0) _lv_t = b.t_s;
   _lv_acc_a += pa;
   _lv_acc_b += pb;
@@ -503,7 +557,7 @@ void Radio::measure(const Bank &b) {
   if (++_lv_banks >= 5) {  // 5 banks of 8192 at 40 MS/s ~ 1 ms
     constexpr double fs2 = 2048.0 * 2048.0;  // 12-bit full scale
     auto db = [](double pw) { return static_cast<float>(10 * std::log10(pw / fs2 + 1e-12)); };
-    const Level lv{_lv_t, db(_lv_acc_a / _lv_n), db(_lv_acc_b / _lv_n)};
+    const Level lv{_lv_t, db(_lv_acc_a / _lv_n) + _lv_comp_db, db(_lv_acc_b / _lv_n) + _lv_comp_db};
     std::lock_guard<std::mutex> l(_lm);
     _levels.push_back(lv);
     while (_levels.size() > 30000) _levels.pop_front();
@@ -673,6 +727,8 @@ double Radio::gain_db() {
 
 void Radio::decode_loop() {
   boost_thread("decode");
+  set_thread_tag(_tag.c_str());  // the decoder's own threads (decode 2, pictures) carry it
+  arx::perf::name_thread(_tag + " decode");
   std::shared_ptr<FrontEnd> cur;
   double busy = 0;
   int64_t t0 = now_ms();
@@ -814,6 +870,7 @@ void Radio::scan_step_done() {
       KP_LOGI("scan: done, %zu pilot(s)%s", _pilots.size(), next_watch > 0 ? ", watching" : "");
       if (next_watch > 0) {
         _watch_hz = next_watch;
+        _watch_kind = Kind::Analog;  // (the scan finds analog pilots)
         _mode = Mode::Watch;
       } else {
         _mode = Mode::Idle;
@@ -850,11 +907,13 @@ std::string Radio::status_json() {
     << ",\"mid_drops\":" << rs.mid_drops << ",\"start_drops\":" << rs.start_late_skips
     << ",\"start_retries\":" << rs.start_retries << ",\"gapped\":" << (rs.gapped ? "true" : "false") << ",\"dsp_load\":" << _load << ",\"decode_load\":" << _dload;
   if (_mode == Mode::Scan) o << ",\"scan_step\":" << _step << ",\"scan_steps\":" << _plan.size();
-  o << ",\"video\":{\"locked\":" << (!_vstats.acquiring && _vstats.lock_recent > 0.5f ? "true" : "false")
+  o << ",\"kind\":\"" << kind_name(_watch_kind) << "\"";
+  if (_mode == Mode::Watch && _watch_kind == Kind::Hdz) status_hdz(o);
+  else o << ",\"video\":{\"locked\":" << (!_vstats.acquiring && _vstats.lock_recent > 0.5f ? "true" : "false")
     << ",\"lock\":" << _vstats.lock_recent << ",\"std\":" << jstr(_vstats.std_name) << ",\"fps\":" << _fps
     << ",\"acquisitions\":" << _vstats.acquisitions << ",\"losses\":" << _vstats.losses
     << ",\"rephases\":" << _vstats.rephases << ",\"clicks_repaired\":" << _vstats.clicks_repaired
-    << ",\"lines_kept\":" << _vstats.lines_kept << ",\"colour\":" << (_vstats.colour ? "true" : "false") << "}";
+    << ",\"lines_kept\":" << _vstats.lines_kept << ",\"colour\":" << (_vstats.colour ? "true" : "false") << ",\"wide\":" << _vstats.wide << "}";
   {
     const auto &d = _comb_status.s;
     o << ",\"antennas\":{\"combine\":" << (_comb_status.on ? "true" : "false") << ",\"snr_a\":" << d.snr_a_db

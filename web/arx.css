@@ -175,6 +175,9 @@ select option, select optgroup { background: var(--surface-2); color: var(--text
 .seg button { height: 32px; padding: 0 12px; border: 0; background: transparent; color: var(--text-2); font: 500 var(--fs-sm) var(--font); cursor: pointer; }
 .seg button + button { border-left: 1px solid var(--border-strong); }
 .seg button.on { background: var(--surface-3); color: var(--text); }
+/* a row of choices that wraps onto more lines (the Race page's race types): each its own button */
+.seg.seg-wrap { display: flex; flex-wrap: wrap; gap: 6px; border: 0; overflow: visible; }
+.seg.seg-wrap button { border: 1px solid var(--border-strong); border-radius: var(--r-sm); white-space: nowrap; }
 .form-grid { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: var(--s3) var(--s3); align-items: center; }
 .form-grid > label { color: var(--text-2); }
 
@@ -214,11 +217,15 @@ select option, select optgroup { background: var(--surface-2); color: var(--text
 }
 .tile.sel { box-shadow: 0 0 0 2px var(--accent); }
 .tile canvas, .tile img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+/* a 16:9 camera (Picture: 16:9 / Auto): its frame carries the picture in the middle 3/4 with black bars above and
+   below; the tile is 16:9 and the frame is drawn 4/3 of the tile's height, centred, so the bars fall outside it */
+.tile.wide { aspect-ratio: 16 / 9; }
+.tile.wide canvas, .tile.wide img { top: -16.6667%; bottom: auto; height: 133.3333%; }
 .tile-cap, .tile-laps {
   position: absolute; top: 0; display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3);
   font-weight: 600; text-shadow: 0 1px 2px rgba(0, 0, 0, .8);
 }
-.tile-cap { left: 0; right: 40%; background: linear-gradient(180deg, rgba(0, 0, 0, .55), transparent); }
+.tile-cap { left: 0; right: 40%; }
 .tile-laps { right: 0; font: 500 var(--fs-sm) var(--mono); font-variant-numeric: tabular-nums; }
 .tile-n {
   min-width: 22px; height: 22px; padding: 0 6px; border-radius: 5px; background: var(--accent); color: var(--on-accent);
@@ -292,7 +299,9 @@ canvas.graph { display: block; width: 100%; background: var(--graph-bg); border-
 /* ---------- broadcast (OBS pages and overlays) ---------- */
 body.broadcast { background: transparent; overflow: hidden; }
 .bc-board { width: 100%; padding: 2vh 2vw; }
-.bc-head { display: flex; align-items: center; gap: 1.2vw; margin-bottom: 1.4vh; }
+/* the heading of an OBS page (leaderboard, race): on a dark fade, so it reads on any background */
+.bc-head { display: flex; align-items: center; gap: 1.2vw; margin-bottom: 1.4vh; padding: .8vh 6vw .8vh 1vw; margin-left: -1vw; width: fit-content;
+  background: linear-gradient(90deg, rgba(0, 0, 0, .72), rgba(0, 0, 0, .45) 70%, transparent); border-radius: var(--r-sm); }
 .bc-title { font: 600 3.2vh var(--font-display); letter-spacing: -.01em; color: #fff; text-shadow: 0 1px 4px rgba(0, 0, 0, .6); }
 .bc-clock {
   font: 500 3.2vh var(--mono); font-variant-numeric: tabular-nums; color: #fff; background: var(--overlay);
@@ -456,14 +465,25 @@ body.node-mode .league-only:not([data-view="timing"]), body.node-mode #nav .nav-
 .rc-card.bad { border-color: rgba(248, 113, 113, .5); }
 .rc-video { position: relative; aspect-ratio: 4 / 3; background: #000; }
 .rc-video canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.rc-cap {
-  position: absolute; left: 0; right: 0; top: 0; display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3);
-  font-weight: 600; text-shadow: 0 1px 2px rgba(0, 0, 0, .8); background: linear-gradient(180deg, rgba(0, 0, 0, .6), transparent);
+/* the name bar above the picture: place, slot, the pilot's name (big, on solid ground), channel */
+.rc-head {
+  display: flex; align-items: center; gap: var(--s2); min-height: 44px; padding: var(--s2) var(--s3);
+  background: var(--surface-2); border-bottom: 1px solid var(--border);
 }
-.rc-cap b { font-size: var(--fs-md); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-name { flex: 1; min-width: 0; font: 700 var(--fs-lg) var(--font-display); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-slot {
+  flex: none; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 6px; display: grid; place-items: center;
+  font-size: var(--fs-xs); font-weight: 700; color: var(--text-2); border: 1px solid var(--border-strong);
+}
+.rc-chrow { flex: none; display: flex; align-items: center; gap: 4px; }
+.rc-chrow .select { height: 28px; width: auto; }
+.rc-ch { font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); padding: 2px 8px; border-radius: 6px; background: var(--surface-3); }
+.rc-ch:empty { display: none; }
+.rc-x { font-size: 16px; line-height: 1; padding: 0 8px; color: var(--text-3); }
+.rc-x:hover { color: var(--bad, #f87171); }
 .rc-pos:empty { display: none; }
 .rc-pos {
-  min-width: 26px; height: 26px; padding: 0 6px; border-radius: 6px; display: grid; place-items: center; text-shadow: none;
+  flex: none; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 6px; display: grid; place-items: center; text-shadow: none;
   font: 700 var(--fs-md) var(--font-display); background: var(--surface-3); color: var(--text);
 }
 .rc-pos.p1 { background: var(--p1); color: #111; }
@@ -471,13 +491,46 @@ body.node-mode .league-only:not([data-view="timing"]), body.node-mode #nav .nav-
 .rc-pos.p3 { background: var(--p3); color: #111; }
 .rc-msg { position: absolute; inset: 0; display: grid; place-items: center; font: 500 var(--fs-md) var(--font); color: var(--text-2); text-shadow: 0 1px 4px #000; pointer-events: none; }
 .rc-fps { position: absolute; right: var(--s2); bottom: var(--s2); }
-.rc-body { padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); }
-.rc-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--s2); align-items: end; }
-.rc-stats > div { display: flex; flex-direction: column; min-width: 0; }
+.rc-body { padding: var(--s3); display: flex; flex-direction: column; gap: var(--s3); }
+/* the card's sections (laps / timing), each under its own small heading with a rule */
+.rc-sec { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; }
+.rc-sec[hidden] { display: none; }
+.rc-sec + .rc-sec { padding-top: var(--s3); border-top: 1px solid var(--border); }
+.rc-sec-h { font-size: var(--fs-xs); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); }
+.rc-sec-h:empty, .rc-extra:empty { display: none; }
+.rc-extra { display: flex; flex-direction: column; gap: var(--s2); }
+.rc-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--s1); align-items: end; text-align: center; }
+.rc-stats > div { display: flex; flex-direction: column; align-items: center; min-width: 0; }
+.rc-stats > div[style*="grid-column"] { flex-direction: row; flex-wrap: wrap; justify-content: center; gap: var(--s2); }
 .rc-stats b { font: 600 var(--fs-xl) var(--font-display); font-variant-numeric: tabular-nums; line-height: 1.1; white-space: nowrap; }
 .rc-stats b small { font-size: var(--fs-sm); color: var(--text-3); font-weight: 500; }
-.rc-stats span { font-size: var(--fs-xs); color: var(--text-3); font-weight: 500; }
-.rc-body canvas.mini { width: 100%; height: 64px; background: var(--graph-bg); border-radius: var(--r-sm); display: block; }
+.rc-stats > div > span { font-size: var(--fs-xs); color: var(--text-3); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+/* a race card's graph: zoom (scroll) and pause in its top corner; paused: an accent outline */
+.rc-gwrap { position: relative; border-radius: var(--r-sm); }
+.rc-gwrap canvas { cursor: grab; }
+.rc-gwrap.paused { box-shadow: 0 0 0 1px var(--accent); }
+.rc-gctl { position: absolute; top: 4px; right: 4px; display: flex; align-items: center; gap: 4px; pointer-events: none; }
+.rc-gz { font-size: 10px; font-weight: 600; color: var(--text-3); background: rgba(0, 0, 0, .55); padding: 1px 5px; border-radius: 4px; }
+.rc-gwrap.paused .rc-gz { color: var(--accent); }
+.rc-gp { pointer-events: auto; width: 22px; height: 18px; padding: 0; border: 1px solid var(--border-strong); border-radius: 4px; background: rgba(0, 0, 0, .55); color: var(--text-2); font-size: 9px; line-height: 1; cursor: pointer; }
+.rc-gp:hover { color: var(--text); border-color: var(--text-3); }
+.rc-body canvas.mini { width: 100%; height: 120px; background: var(--graph-bg); border-radius: var(--r-sm); display: block; }
+/* Enter / Exit / Min: three equal boxes on one line under the graph */
+.rc-gbar { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s2); margin-top: var(--s2); }
+.rc-f { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.rc-f > span { font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); white-space: nowrap; }
+.rc-f > span i { font-style: normal; font-weight: 500; opacity: .75; }
+.rc-f .input.num { width: 100%; height: 30px; text-align: center; }
+/* marshalling under the laps: the controls share the row evenly */
+.rc-mrow { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); align-items: center; }
+.rc-mrow.review { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); }
+.rc-mrow .btn, .rc-mrow .select, .rc-mrow .input { height: 30px; width: 100%; min-width: 0; }
+.rc-addlap { display: flex; gap: 4px; min-width: 0; }
+.rc-addlap .input { flex: 1; text-align: center; }
+.rc-addlap .btn { width: auto; flex: none; }
+.rc-pen { display: flex; align-items: center; gap: 4px; font-size: var(--fs-xs); color: var(--text-3); font-weight: 600; min-width: 0; }
+.rc-pen .input { flex: 1; text-align: center; padding: 0 2px; }
+.rc-addlap .input { padding: 0 4px; }
 .rc-laps { font-size: var(--fs-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rc-heats { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--s2); }
 .rc-heat { border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--s2) var(--s3); display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
@@ -488,6 +541,17 @@ body.node-mode .league-only:not([data-view="timing"]), body.node-mode #nav .nav-
 .rc-casual { border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); }
 .rc-wins { font: 600 var(--fs-xl) var(--font-display); margin-left: var(--s2); }
 .rc-wins.won { color: var(--accent); }
+/* Log page: CPU use (a table per pilot slot, then the shared work) */
+.perf-t + .perf-t { border-top: 1px solid var(--border); }
+.perf-t th:first-child, .perf-t td:first-child { width: 34%; }
+.perf-t td.r, .perf-t th.r { font-family: var(--mono); }
+
+/* the top bar's OBS switch: green dot while the OBS pages are live, grey and quiet while they are off */
+.obs-src { gap: var(--s2); min-width: 92px; }
+.obs-src .obs-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); }
+.obs-src.off { color: var(--text-3); border-color: var(--border); }
+.obs-src.off .obs-dot { background: var(--text-3); }
+
 /* the top bar's race button and the nav item, red while a race is on */
 .race-live { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; gap: var(--s2); }
 .race-live:hover { background: #ef4444; color: #fff; text-decoration: none; }
@@ -796,3 +860,285 @@ body.fd .toast { bottom: calc(76px + env(safe-area-inset-bottom)); }
 /* Settings -> Receivers -> USB check */
 .ok-t { color: var(--good); }
 .warn-t { color: var(--warn); }
+/* Race page: the pilot's quad and the gate timing on their card */
+.rc-tune { font-size: var(--fs-sm); }
+.rc-tunep { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); padding: var(--s2) var(--s3); background: var(--surface-2); border-radius: var(--r-sm); }
+.rc-tunef { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-sm); color: var(--text-2); }
+.rc-tunef input[type=range] { width: 100%; accent-color: var(--accent); }
+/* the pilot's quad picker (Slots, Timing, Race) */
+.qp { flex-wrap: wrap; font-size: var(--fs-sm); }
+.qp .qp-sel { height: 28px; min-width: 120px; }
+.qp .qp-st { font-size: var(--fs-xs); }
+.qp-none { font-size: var(--fs-xs); }
+.qp-min { display: flex; flex-direction: column; gap: 2px; }
+.qp-min .qp-sel { height: 28px; min-width: 110px; max-width: 160px; }
+.qp-min .qp-st { font-size: var(--fs-xs); }
+.qp-dirty { color: var(--warn); font-weight: 600; }
+.qp-inline { font-size: var(--fs-sm); flex-wrap: nowrap; }
+.qp-inline .qp-sel { height: 30px; flex: 1; min-width: 0; }
+.qp-inline .btn { height: 30px; }
+.qp-inline .qp-dirty { font-size: var(--fs-xs); }
+
+/* the Slots page: a card per slot (who along the top; Radio, Timing and Outputs side by side, stacking when narrow) */
+.sl-list { display: flex; flex-direction: column; gap: var(--s3); margin: var(--s3) 0; }
+.sl-list > .card { margin: 0; }
+.sl-card { margin: 0; overflow: hidden; }
+/* the head on the same columns as the sections under it: who over Radio, the status over Timing, Remove over Outputs */
+.sl-head, .sl-body { display: grid; grid-template-columns: minmax(300px, 2fr) minmax(200px, 1fr) minmax(220px, 1fr); }
+.sl-head { align-items: center; background: var(--surface-2); border-bottom: 1px solid var(--border); }
+.sl-head > * { padding: var(--s2) var(--s3); min-width: 0; }
+.sl-h1 { display: flex; align-items: center; gap: var(--s2); }
+.sl-n { min-width: 28px; height: 28px; font-size: var(--fs-sm); }
+.sl-who { display: flex; gap: var(--s2); flex: 1; min-width: 0; }
+.sl-who .select, .sl-who .input { height: 32px; font-weight: 600; min-width: 0; flex: 1; }
+.sl-state { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; }
+.sl-state > div { max-width: 100% !important; }
+.sl-acts { display: flex; justify-content: flex-end; gap: var(--s2); }
+.sl-acts .btn { height: 30px; min-width: 64px; justify-content: center; }
+.sl-sec { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3); min-width: 0; }
+.sl-sec + .sl-sec { border-left: 1px solid var(--border); }
+.sl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2) calc(var(--s3) * 2); }  /* column gap = two section paddings: columns meet the sections beside them */
+.sl-grid.one { grid-template-columns: minmax(0, 1fr); }
+/* every control in a card is 30 px high, every name 16 px over it: rows line up across the sections */
+.sl-f > span:first-child { line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-f .select, .sl-f .input, .sl-f .btn { height: 30px; }
+.sl-f .btn { min-width: 64px; justify-content: center; }
+.sl-f { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sl-f > span:first-child { font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); }
+.sl-f .select { width: 100%; height: 30px; min-width: 0; }
+.sl-val { display: flex; align-items: center; height: 30px; min-width: 0; font-size: var(--fs-sm); }
+.sl-cam { gap: var(--s2); }
+.sl-cam .faint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-url { gap: var(--s2); min-width: 0; }
+.sl-url .mono { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* the quad picker: its list fills the field, Save beside it; when it was saved is in Save's tooltip, not a line under it */
+.sl-qp .qp-min > .row { flex-wrap: nowrap; gap: var(--s2); }
+.sl-qp .qp-sel { height: 30px; flex: 1; min-width: 0; }
+.sl-qp .btn { height: 30px; min-width: 64px; justify-content: center; }
+.sl-qp .qp-st { display: none; }
+.sl-qp .btn-ghost { border-color: var(--border-strong); }  /* saved: the same box as a lit Save, only quieter */
+@media (max-width: 1100px) {
+  .sl-head { grid-template-columns: minmax(0, 3fr) minmax(0, 1fr) minmax(0, 1fr); }  /* who over System + Channel + Video, status over Adapter, actions over Diversity */
+  .sl-body { grid-template-columns: 1fr 1fr; }
+  .sl-radio { grid-column: 1 / -1; }
+  .sl-radio .sl-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .sl-radio + .sl-sec { border-left: 0; border-top: 1px solid var(--border); }
+  .sl-sec + .sl-sec + .sl-sec { border-top: 1px solid var(--border); }
+}
+@media (max-width: 640px) {
+  .sl-body { grid-template-columns: 1fr; }
+  .sl-sec + .sl-sec { border-left: 0; border-top: 1px solid var(--border); }
+}
+@media (max-width: 760px) { .sl-radio .sl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .sl-head { grid-template-columns: minmax(0, 1fr) auto; } .sl-state { grid-column: 1 / -1; grid-row: 2; padding-top: 0; } }
+
+/* the Timing page's toolbar under each graph: every field its name over a 30 px box (.sl-f), all on one bottom
+   line; the number boxes one width, the quad picker taking the rest, the laps and Details at the right edge */
+.dash-tools { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s2) var(--s3); }
+.dash-tools .tf-n { width: 88px; }
+.dash-tools .tf-n .input { width: 100%; text-align: center; }
+.dash-tools .tf-n i { font-style: normal; font-weight: 500; opacity: .75; }
+.dash-tools .tf-q { flex: 1 1 320px; }
+.dash-tools .tf-r { margin-left: auto; }
+.dash-tools .tf-r .sl-val { gap: var(--s3); white-space: nowrap; }
+.dash-tools .qp { flex-wrap: nowrap; gap: var(--s2); }
+.dash-tools .qp > span.faint:first-child { display: none; }  /* "Quad": the field's name says it */
+.dash-tools .qp .qp-sel { height: 30px; flex: 0 1 220px; min-width: 120px; }
+.dash-tools .qp .btn, .dash-tools .tf-r .btn { height: 30px; min-width: 64px; justify-content: center; }
+.dash-tools .btn-ghost { border-color: var(--border-strong); }
+.dash-tools .qp-st { font-size: var(--fs-xs); white-space: nowrap; }
+.tm-right { display: flex; align-items: center; gap: var(--s3); margin-left: auto; }  /* the window buttons stay at the right when the bar wraps */
+.tm-laps:not(:empty)::before { content: '·'; margin-right: 6px; }
+
+/* one pilot's gate tuning: a wider settings column, card titles with their note under them, every setting on one
+   grid (name | control), number boxes one width with the unit beside, segmented buttons filling the control column */
+.tp-grid { grid-template-columns: minmax(0, 1fr) 400px; }
+@media (max-width: 1100px) { .tp-grid { grid-template-columns: minmax(0, 1fr); } }
+.tp-h { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tp-h .faint { font-size: var(--fs-sm); }
+.tp-form { grid-template-columns: 104px minmax(0, 1fr); gap: var(--s2) var(--s3); }
+.tp-form > label { font-size: var(--fs-sm); }
+.tp-seg { display: flex; width: 100%; }
+.tp-seg button { flex: 1; height: 30px; padding: 0 6px; white-space: nowrap; }
+.tp-ctl { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.tp-ctl .input.num { width: 88px; height: 30px; text-align: center; flex: none; }
+.tp-ctl > .faint { font-size: var(--fs-sm); white-space: nowrap; }
+.tp-ctl .btn { height: 30px; min-width: 72px; justify-content: center; margin-left: auto; }
+/* the quad: list, Save, Rename, Delete on one line, the same bordered buttons as everywhere */
+.tp-side .qp { flex-wrap: wrap; gap: var(--s2); }
+.tp-side .qp > span.faint:first-child { display: none; }
+.tp-side .qp .qp-sel { height: 30px; flex: 1 1 140px; min-width: 0; }
+.tp-side .qp .btn { height: 30px; min-width: 64px; justify-content: center; }
+.tp-side .qp .btn-ghost { border-color: var(--border-strong); }
+.tp-side .qp .qp-st { flex-basis: 100%; font-size: var(--fs-xs); }
+
+/* Settings: every row is the explanation on the left and ONE control column on the right, the same 260 px in every
+   row and card, so all the controls share a left and a right edge. Switches sit on the right edge, single lists and
+   boxes fill the column, rows with several controls use a labelled grid (.sc-grid) inside it. */
+.setting { grid-template-columns: minmax(0, 1fr) 260px; }
+.setting > :nth-child(2) { justify-self: stretch; min-width: 0; }
+.setting > .switch:nth-child(2) { justify-self: end; }
+.setting > .select:nth-child(2), .setting > .input:nth-child(2) { width: 100%; height: 32px; }
+.setting > .row:nth-child(2) { justify-content: flex-end; flex-wrap: wrap; gap: var(--s2); }
+.setting > .row:nth-child(2) .btn, .setting .sc-end .btn { height: 32px; min-width: 88px; justify-content: center; }
+.setting .btn-ghost { border-color: var(--border-strong); }
+.setting > .mono:nth-child(2), .setting > span:nth-child(2) { text-align: right; }
+.sc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); align-items: end; }
+.sc-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sc-grid .span2 { grid-column: 1 / -1; }
+.sc-grid .sl-f .select, .sc-grid .sl-f .input { width: 100%; height: 32px; }
+.sc-grid .sl-f i { font-style: normal; font-weight: 500; opacity: .75; }
+.sc-grid input[type=range] { width: 100%; height: 32px; accent-color: var(--accent); }
+.sc-end { display: flex; justify-content: flex-end; }
+.sc-unit { display: flex; align-items: center; gap: var(--s2); }
+.sc-unit .input { flex: 1; height: 32px; }
+/* the camera switches: an even grid, not a wrapping line */
+#cam-list { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--s2) var(--s4) !important; }
+/* half a screen: the section list goes on top, so the rows keep their width; narrower still, controls under the text */
+@media (max-width: 1150px) {
+  .set-layout { grid-template-columns: 1fr; }
+  .set-nav { position: static; flex-direction: row; flex-wrap: wrap; }
+  .set-nav a span { display: none; }
+}
+@media (max-width: 700px) { .setting { grid-template-columns: 1fr; } .setting > .switch:nth-child(2) { justify-self: start; } }
+.setting:has(> .sc-grid) { align-items: start; }  /* a tall control grid: the title starts level with its first field */
+.setting:has(> .sc-grid) > :first-child { padding-top: 18px; }
+.setting > :only-child { grid-column: 1 / -1; }   /* no control: the text keeps the whole row */
+
+/* race card: the penalty as one box with "+" and "s" inside it (the same edges as the boxes beside it); the quad
+   picker under its name, list filling the row with Save beside it */
+.rc-mrow .rc-pen { height: 30px; gap: 0; border: 1px solid var(--border-strong); border-radius: var(--r-sm); background: var(--surface-2); padding: 0 8px; font-size: var(--fs-sm); color: var(--text-3); }
+.rc-mrow .rc-pen .input { height: 28px; border: 0; background: transparent; padding: 0 2px; box-shadow: none; }
+.rc-tune.rc-f { align-items: stretch; }
+.rc-tune.rc-f > span { text-align: left; }
+.rc-tune .sl-qp, .rc-tune .qp-min, .rc-tune .qp-min > .row { width: 100%; }
+.rc-tune .qp-min > .row { display: flex; }
+.sl-qp .qp-sel { max-width: none; }  /* in a field the list fills it (the Slots table's 160 px cap does not apply) */
+.rc-gctl { left: 36px; right: auto; }  /* top left, inside the axis: clear of the enter / exit numbers at the right */
+
+/* tree view: the duel's name always whole; its buttons (Load again, Laps, Edit) appear over the right of the
+   caption on hover instead of taking its room all the time */
+.bheat.tree .bh-cap { position: relative; }
+.bheat.tree .bh-cap > b { flex: none; overflow: visible; }
+.bheat.tree .bh-more { position: absolute; right: 0; top: 2px; padding-left: 8px; background: linear-gradient(90deg, transparent, var(--bg, #121214) 8px); pointer-events: none; }
+.bheat.tree:hover .bh-more, .bheat.tree:focus-within .bh-more { pointer-events: auto; }
+/* scroll bars in the theme's colours (every scrolling box), not the system's white ones */
+:root { color-scheme: dark; scrollbar-color: var(--border-strong) transparent; }
+html.fd-light { color-scheme: light; }
+/* quiet buttons keep the same box as the others (a softer border), so a row of buttons lines up and reads as one
+   set; only the tiny icon buttons on the race card stay borderless */
+.btn-ghost { border-color: var(--border); }
+.btn-ghost:hover { border-color: var(--border-strong); }
+.rc-x, .rc-more { border-color: transparent; }
+/* a table's in-place edit box: its text lines up with the column heading (the box's padding sits outside the column edge) */
+.table td > .input.inline:first-child { margin-left: -7px; width: calc(100% + 7px); }
+/* a heat card's head (By round, qualifying): the name never breaks word by word; when the pill and buttons don't
+   fit beside it they go onto their own line, right-aligned */
+.bh-head { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+.bh-head > b { flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; }
+.bh-head > .spacer { display: none; }
+.bh-head .btn-sm { flex: none; }
+.form-grid .tp-ctl .input.num { width: 120px; height: 34px; text-align: left; }  /* a number + unit in a form: the box starts on the column edge like the lists above it */
+/* cards side by side in a two-column grid: tops level (the stacking margin between cards doesn't apply across
+   columns), and the grid keeps the same gap from the cards above and below it */
+.grid-2 > .card { margin-top: 0; }
+.card + .grid-2, .grid-2 + .card, .grid-2 + .grid-2 { margin-top: var(--s4); }
+/* the dashboard's lists: a heat's or event's name and its line under it stay on one line each (the other columns
+   give way); the latest results stop at 8, like Up next */
+.dash-t td:first-child, .dash-t td:first-child > div { white-space: nowrap; }
+.dash-t td:first-child { width: 1%; }
+.dash-t td:first-child { width: 45%; max-width: 0; }
+.dash-t td:first-child > b, .dash-t td:first-child > div { display: block; overflow: hidden; text-overflow: ellipsis; }
+
+/* OBS sources: every source's address row the same — the address in a box that fills the row, then its size,
+   Copy and Preview always in the same places, right edges on the card's padding like everything else */
+.o-src { grid-template-columns: minmax(0, 1fr); }
+.o-url { display: grid; grid-template-columns: minmax(0, 1fr) 96px 72px 112px; gap: var(--s2); align-items: center; margin-top: 2px; }
+.o-urlbox { display: flex; align-items: center; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; word-break: normal !important; }
+.o-size { font-size: var(--fs-xs); color: var(--text-3); text-align: center; white-space: nowrap; }
+.o-url .btn { height: 30px; justify-content: center; }
+
+/* layout editor: one top bar line at any width — the OBS address and the name give way, the buttons keep their size */
+.ed-top { flex-wrap: nowrap !important; }
+.ed-top > .btn, .ed-top > label.btn, .ed-top > .brand { flex: none; height: 30px; }
+.ed-top .input.name { flex: 0 1 220px; min-width: 110px; width: auto !important; }
+.ed-top > .select { flex: 0 1 200px; min-width: 120px; }
+.ed-top .url { flex: 0 1 360px; min-width: 0; }
+.ed-top .state { flex: none; min-width: 0 !important; white-space: nowrap; }
+.ed-top .url { flex-shrink: 6; }  /* the address text gives way first, the layout's name and picker last */
+
+/* Replay's race list: the heat's name and its tag on one line (a long name ends in …, the tag sits at the right),
+   so every row is the same height */
+.rp-race > .row { flex-wrap: nowrap; width: 100%; }
+.rp-race > .row > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rp-race > .row > .pill { flex: none; margin-left: auto; }
+.rp-race > .faint, .rp-race > .rp-pilots { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* the phone's gate settings: every row is its name | one control filling the rest, so the controls share a left
+   and a right edge; segmented buttons share their width, number boxes fill with the unit after them */
+.fd-gr { display: grid; grid-template-columns: 96px minmax(0, 1fr); flex-wrap: nowrap; }
+.fd-gr > .seg { display: flex; width: 100%; }
+.fd-gr > .seg button { flex: 1; padding: 0 4px; white-space: nowrap; }
+.fd-gr > .fd-unit { display: flex; width: 100%; }
+.fd-gr > .fd-unit .input, .fd-gr .row .fd-unit .input { flex: 1; width: auto; min-width: 0; }
+.fd-gr > .row { display: flex; flex-wrap: nowrap; gap: var(--s2); width: 100%; }
+.fd-gr > .row > .fd-unit { flex: 1; min-width: 0; }
+.fd-gf .faint { font-weight: 400; }
+/* Play RX's feeds have no Timing column: Outputs takes the rest of the row, so its right edge meets Remove's */
+.sl-card.rx .sl-body { grid-template-columns: minmax(300px, 2fr) minmax(220px, 2fr); }
+.sl-f .row .input.num { flex: 1; width: auto !important; min-width: 0; height: 30px; }
+.sl-f .row .btn { height: 30px; min-width: 64px; justify-content: center; }
+@media (max-width: 1100px) { .sl-card.rx .sl-body { grid-template-columns: 1fr; } .sl-card.rx .sl-radio + .sl-sec { border-top: 1px solid var(--border); } }
+
+/* Replay for the race director: one big main feed with the other pilots as thumbnails down its right side (click
+   one to watch it big), the controls and timeline right under it; the race list folds away; Full screen takes the
+   player (picture, controls, timeline) to the whole screen */
+.rp-layout.fold { grid-template-columns: minmax(0, 1fr); }
+.rp-layout.fold > .rp-list { display: none; }
+.rp-viewbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); }
+.rp-viewbar .seg button small { color: var(--text-3); font-weight: 700; margin-right: 2px; }
+.rp-viewbar .btn { margin-left: auto; height: 32px; }
+.rp-player { display: flex; flex-direction: column; gap: var(--s3); }
+.rp-stage { --rp-h: max(360px, calc(100vh - 330px)); display: grid; grid-template-columns: min(calc(100% - 188px), calc(var(--rp-h) * 4 / 3)) 180px; gap: var(--s2); align-items: start; }
+.rp-stage.solo { grid-template-columns: min(100%, calc(var(--rp-h) * 4 / 3)); }
+.rp-big .rp-vid { width: 100%; }
+.rp-big .rp-cap b { font-size: var(--fs-lg); }
+.rp-thumbs { display: flex; flex-direction: column; gap: var(--s2); max-height: calc(min(100vw, var(--rp-h) * 4 / 3) * 3 / 4); overflow-y: auto; }
+.rp-thumbs .rp-vid { flex: none; }
+.rp-thumbs .rp-cap { padding: 4px 6px; gap: 4px; font-size: var(--fs-xs); }
+.rp-thumbs .rp-nofeed { font-size: var(--fs-xs); text-align: center; padding: 0 6px; }
+.rp-thumbs .rp-vid:hover::before { content: ""; position: absolute; inset: 0; border: 2px solid var(--text-3); border-radius: inherit; z-index: 2; pointer-events: none; }
+@media (max-width: 1100px) {
+  .rp-stage { grid-template-columns: minmax(0, 1fr); }
+  .rp-thumbs { flex-direction: row; max-height: none; overflow-x: auto; }
+  .rp-thumbs .rp-vid { width: 150px; }
+}
+/* the thumbnails take all the room right of the main feed (one column, or more on a wide screen), so the player's
+   right edge is the card's, like the controls and timeline under it */
+.rp-stage { grid-template-columns: min(calc(100% - 188px), calc(var(--rp-h) * 4 / 3)) minmax(180px, 1fr); }
+.rp-thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); align-content: start; max-height: calc(var(--rp-h)); }
+@media (max-width: 1100px) { .rp-stage { grid-template-columns: minmax(0, 1fr); } .rp-thumbs { display: flex; } }
+.rp-viewbar .seg { max-width: 100%; overflow-x: auto; }
+.rp-viewbar .seg button { white-space: nowrap; flex: none; }
+.rp-viewbar .seg { scrollbar-width: none; }
+
+/* Replay full screen: the player over the whole window (the window itself borderless full screen); its height is
+   measured (fitPlayer), so the picture, controls and timeline always fit */
+.rp-player.fs { position: fixed; inset: 0; z-index: 50; background: var(--bg); padding: var(--s3); gap: var(--s2); overflow: hidden; }
+.rp-player.fs .rp-stage { grid-template-columns: min(calc(100% - 228px), calc(var(--rp-h) * 4 / 3)) minmax(220px, 1fr); }
+.rp-player.fs .rp-stage.solo { grid-template-columns: min(100%, calc(var(--rp-h) * 4 / 3)); justify-content: center; }
+.rp-player.fs .rp-thumbs { max-height: var(--rp-h); }
+.rp-fsx { display: none; }
+.rp-player.fs .rp-fsx { display: inline-flex; }
+body.rp-fs { overflow: hidden; }
+/* the main feed on the page: about 40% of the window's height (a quarter of the area it had), never so tall that
+   the controls and timeline drop below the window; Full screen is the big view */
+.rp-stage { --rp-h: max(260px, min(40vh, calc(100vh - 460px))); }
+.rp-thumbs { grid-template-columns: repeat(auto-fill, minmax(150px, 200px)); }  /* thumbnails stay thumbnails: never wider than 200 px */
+
+/* the pilot in the big player keeps their place among the thumbnails: a dark tile saying so */
+.rp-thumbs .rp-held { cursor: default; background: #000; box-shadow: inset 0 0 0 2px var(--accent); }
+.rp-thumbs .rp-held .rp-cap { background: none; }
+.rp-heldt { position: absolute; inset: 0; display: grid; place-items: center; font-size: var(--fs-xs); font-weight: 600; color: var(--accent); letter-spacing: .04em; text-transform: uppercase; }
+.rp-thumbs .rp-held { box-shadow: inset 0 0 0 2px var(--border-strong); }  /* not gold: gold means "on the OBS replay" */
+.rp-heldt { color: var(--text-2); }

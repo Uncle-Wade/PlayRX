@@ -63,6 +63,7 @@ const statePill = s => {
 };
 // two-antenna video: what each antenna adds (the radio's last second)
 function abInfo(p) {
+  if (p.system === 'hdzero') return '<span class="faint" title="HDZero is decoded from one antenna (A) for now">One antenna</span>';
   const d = p.ab;
   if (!d || !d.on) return '<span class="faint">Off</span>';
   if (d.snr_a <= -99) return '<span class="faint">On</span>';
@@ -79,14 +80,16 @@ const raceOf = n => S.race?.pilots[n - 1];
 
 // <option>s for a channel picker: the bands enabled in Settings, plus the current channel if it is in a band
 // that has since been turned off. Values are channel names ("R7"); data-mhz carries the frequency.
-function channelOptions(mhz, name = '') {
-  const on = new Set(S.settings.bands);
-  let cur = S.channels.find(c => c.name === name && Math.abs(c.mhz - mhz) < 3);
+// hdz: an HDZero pilot's picker: Raceband only (HDZero transmits on R1..R8 alone)
+function channelOptions(mhz, name = '', hdz = false) {
+  const on = hdz ? new Set(['R']) : new Set(S.settings.bands);
+  const all = hdz ? S.channels.filter(c => c.band === 'R') : S.channels;
+  let cur = all.find(c => c.name === name && Math.abs(c.mhz - mhz) < 3);
   if (!cur && mhz) {
-    const near = [...S.channels].sort((a, b) => Math.abs(a.mhz - mhz) - Math.abs(b.mhz - mhz) || on.has(b.band) - on.has(a.band));
+    const near = [...all].sort((a, b) => Math.abs(a.mhz - mhz) - Math.abs(b.mhz - mhz) || on.has(b.band) - on.has(a.band));
     cur = near.find(c => on.has(c.band) && Math.abs(c.mhz - mhz) < 3) || near[0];
   }
-  const list = S.channels.filter(c => on.has(c.band) || c === cur);
+  const list = all.filter(c => on.has(c.band) || c === cur);
   if (!cur) cur = list[0];
   return list.map(c => `<option value="${esc(c.name)}" data-mhz="${c.mhz}" ${c === cur ? 'selected' : ''}>${esc(c.name)} · ${c.mhz}${on.has(c.band) ? '' : ' (band off)'}</option>`).join('');
 }
@@ -118,6 +121,22 @@ document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement && !window.arxFullscreen && document.body.classList.contains('immersive')) immersive(false);
 });
 $('#fullscreen').onclick = () => immersive(true);
+
+// The top bar's OBS switch: off = every OBS page (browser source) goes blank and idle and gets no video, so neither
+// this PC nor OBS spends anything on them. On again: they are back at once (no reload, no delay on a scene switch).
+function renderObsSwitch() {
+  const b = $('#obs-src'), on = S.settings.obs_sources !== false;
+  b.classList.toggle('off', !on);
+  b.innerHTML = `<i class="obs-dot"></i>OBS ${on ? 'on' : 'off'}`;
+  b.title = on ? 'OBS pages are live. Switch off to blank them and stop their video (saves this PC and OBS work when you are not streaming)'
+    : 'OBS pages are off: blank, idle, no video. Switch on before you go live (they come back at once)';
+}
+$('#obs-src').onclick = async () => {
+  try {
+    S.settings = await post('/api/settings', {obs_sources: S.settings.obs_sources === false});
+    renderObsSwitch();
+  } catch { toast('Could not switch the OBS pages'); }
+};
 // the Discord link: in the app window it opens in the system browser (a browser just opens a new tab)
 $('#nav-discord').addEventListener('click', e => {
   if (!window.arxOpenExternal) return;
@@ -263,8 +282,9 @@ views.live = (el, arg) => {
     // full screen: an 8 px edge all round, the same as the gap between feeds
     const W = immersiveOn ? innerWidth - 16 : tilesEl.clientWidth, H = (immersiveOn ? innerHeight - 16 : innerHeight - tilesEl.getBoundingClientRect().top - 24);
     let best = 1, bw = 0;
+    const ar = shown.every(t => t.classList.contains('wide')) ? 16 / 9 : 4 / 3;  // every feed 16:9: wider tiles fit
     for (let c = 1; c <= n; c++) {
-      const r = Math.ceil(n / c), w = Math.min((W - (c - 1) * 8) / c, ((H - (r - 1) * 8) / r) * 4 / 3);
+      const r = Math.ceil(n / c), w = Math.min((W - (c - 1) * 8) / c, ((H - (r - 1) * 8) / r) * ar);
       if (w > bw) { bw = w; best = c; }
     }
     // full screen, several feeds: a wall centred both ways, a short last row centred under the others
@@ -321,9 +341,10 @@ views.live = (el, arg) => {
         tiles.set(s.slot, t);
         tilesEl.append(t);
       }
-      const sel = t.querySelector('.tile-sel'), selSig = s.channel + '/' + Math.round(s.mhz) + '/' + S.settings.bands.join('') + '/' + S.channels.length;
-      if (sel.dataset.sig !== selSig && document.activeElement !== sel) { sel.dataset.sig = selSig; sel.innerHTML = channelOptions(s.mhz, s.channel); }
+      const sel = t.querySelector('.tile-sel'), selSig = s.channel + '/' + s.system + '/' + Math.round(s.mhz) + '/' + S.settings.bands.join('') + '/' + S.channels.length;
+      if (sel.dataset.sig !== selSig && document.activeElement !== sel) { sel.dataset.sig = selSig; sel.innerHTML = channelOptions(s.mhz, s.channel, s.system === 'hdzero'); }
       t.hidden = focus && focus !== s.slot && want.has(focus);
+      t.classList.toggle('wide', !!s.wide);  // a 16:9 camera: a 16:9 tile
       t.querySelector('.tile-name').textContent = s.name;
       t.querySelector('.tile-ch').textContent = `${s.channel} ${Math.round(s.mhz)}`;
       const msg = {paused: 'PAUSED · LOW LATENCY', no_signal: 'NO SIGNAL', opening: 'OPENING ADAPTER', no_adapter: 'NO ADAPTER', error: 'ADAPTER ERROR', timing: 'TIMING ONLY', rotorhazard: 'ROTORHAZARD TIMING', usb_wait: 'NO USB PICTURE', usb_error: 'USB VIDEO ERROR'}[s.state] || '';
@@ -372,9 +393,7 @@ views.pilots = el => {
       <label class="field"><span>Channel</span><select class="select" name="ch">${channelOptions(0)}</select></label>
       <div class="field"><span>&nbsp;</span><button class="btn btn-primary">Add ${noun}</button></div>
     </form></div></div>
-    <div class="card"><div class="card-b flush"><table class="table">
-      <thead><tr><th>Slot</th><th>${Noun}</th><th>Channel</th><th>Status</th><th title="Where the pictures come from: the adapter, or a USB video receiver / capture card plugged into this computer">Video</th><th>Adapter</th><th title="Settings → Diversity: both antennas combined">Diversity</th>${rx ? '<th>Gain</th>' : ''}${vcamOk() ? '<th title="List this slot as a camera in other programs (Discord, FPV Trackside, OBS, Zoom ...)">Camera</th>' : ''}<th>OBS Browser Source</th><th></th></tr></thead>
-      <tbody id="rows"></tbody></table></div></div>
+    <div class="sl-list" id="rows"></div>
     <p class="hint">In OBS: Sources → + → <b>Browser</b>, paste a ${noun}'s URL, width 1280, height 960. A slot keeps its URL when
     the ${noun} in it changes, so set OBS up once.${rx ? ' Gain: start at 30 dB; <b>Auto</b> sets it from the strongest signal of the last 20 s (fly close to the antenna first).' : ' The race standings overlay is on the <a href="#/race">Race</a> page.'}</p>`;
   $('#add', el).onsubmit = async e => {
@@ -418,35 +437,54 @@ views.pilots = el => {
   function update() {
     const slots = usedSlots();
     // rebuild only when the set of pilots changes (and not while someone is typing in the table)
-    const s = slots.map(p => p.slot + ':' + p.name + ':' + p.pilot_id + ':' + p.mhz + ':' + p.channel + ':' + p.gain_db + ':' + p.pin + ':' + (p.pin ? '' : p.adapter) + ':' + p.video).join('|') + '/' + CAPTURES.map(c => c.id).join(',') + '/' + S.settings.bands.join('') + '/' + list.length +
+    const s = slots.map(p => p.slot + ':' + p.name + ':' + p.pilot_id + ':' + p.mhz + ':' + p.channel + ':' + p.system + ':' + p.gain_db + ':' + p.pin + ':' + (p.pin ? '' : p.adapter) + ':' + p.video + ':' + p.shape).join('|') + '/' + CAPTURES.map(c => c.id).join(',') + '/' + S.settings.bands.join('') + '/' + list.length +
       '/' + (S.state?.adapters || []).map(a => a.id + '=' + a.label).join(',');
     const inUse = new Set(slots.map(p => p.pilot_id).filter(Boolean));
     if (s !== sig && !editing(rows)) {
       sig = s;
       if (!editing($('#add', el))) fillAdd();
-      rows.innerHTML = slots.length ? slots.map(p => `<tr data-slot="${p.slot}">
-        <td class="slot-n">${p.slot}</td>
-        <td>${rx ? `<input class="input inline" data-k="name" value="${esc(p.name)}" maxlength="40">`
-          : `<div class="row tight" style="flex-wrap:nowrap"><select class="select" data-k="pid" title="Who flies on this adapter">${pilotOpts(p.pilot_id, inUse)}
+      // a card per slot: who (and their status) along the top, then Radio (channel, video, adapter, diversity),
+      // Timing (quad) and Outputs (camera, OBS URL) side by side, stacking on a narrow window
+      // every field: its name over one 30 px control, on the same rows in every section, so the controls line up across a card
+      const fld = (label, html, title, tag = 'label') => `<${tag} class="sl-f"${title ? ` title="${title}"` : ''}><span>${label}</span>${html}</${tag}>`;
+      rows.innerHTML = slots.length ? slots.map(p => `<div class="card sl-card${rx ? ' rx' : ''}" data-slot="${p.slot}">
+        <div class="sl-head"><div class="sl-h1"><span class="rc-slot sl-n" title="Slot ${p.slot}">${p.slot}</span>
+          <div class="sl-who">${rx ? `<input class="input" data-k="name" value="${esc(p.name)}" maxlength="40" title="Feed name">`
+            : `<select class="select" data-k="pid" title="Who flies on this adapter">${pilotOpts(p.pilot_id, inUse)}
               <option value="0" ${p.pilot_id ? '' : 'selected'}>Guest</option></select>
-            ${p.pilot_id ? '' : `<input class="input inline" data-k="name" value="${esc(p.name)}" maxlength="40" placeholder="Guest name" style="min-width:110px">`}</div>`}</td>
-        <td><select class="select" data-k="mhz">${channelOptions(p.mhz, p.channel)}</select></td>
-        <td data-k="state"></td><td><select class="select" data-k="video" title="Video from the adapter, or from a USB video receiver / capture card (set its channel on the receiver itself). With USB video the adapter only times laps (none needed with RotorHazard).">${videoOpts(p)}</select></td><td><select class="select" data-k="adapter" title="Which adapter this slot uses. Auto: whichever is free. Name adapters on Adapters &amp; scan.">${adapterOpts(p)}</select></td>
-        <td><span data-k="abinfo"></span></td>
-        ${rx ? `<td><div class="row tight"><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? 30 : p.gain_db}" style="width:64px"><span class="faint">dB</span><button class="btn btn-sm btn-ghost" data-act="autogain" title="Set from the strongest signal of the last 20 s">Auto</button></div></td>` : ''}
-        ${vcamOk() ? `<td><label class="row tight" style="flex-wrap:nowrap" title="Listed as “${esc(camName(p.slot))}” in Discord, FPV Trackside, OBS and other programs (restart them to see a new one)"><input type="checkbox" class="switch" data-k="cam"><span class="faint" data-k="camname" style="white-space:nowrap"></span></label></td>` : ''}
-        <td><div class="row tight"><span class="mono" style="word-break:break-all">${esc(p.url)}</span><button class="btn btn-sm btn-ghost" data-act="copy">Copy</button></div></td>
-        <td><div class="row tight">${rx ? '' : `<a class="btn btn-sm" href="#/timing/${p.slot}">Tune gate</a>`}<button class="btn btn-sm btn-ghost" data-act="remove">Remove</button></div></td>
-      </tr>`).join('') : `<tr><td colspan="10"><div class="empty"><b>No ${noun}s</b>Add the first one above.</div></td></tr>`;
+              ${p.pilot_id ? '' : `<input class="input" data-k="name" value="${esc(p.name)}" maxlength="40" placeholder="Guest name">`}`}</div></div>
+          <div class="sl-state" data-k="state"></div>
+          <div class="sl-acts"><button class="btn btn-sm" data-act="remove" title="Remove from slot ${p.slot}">Remove</button></div></div>
+        <div class="sl-body">
+          <section class="sl-sec sl-radio"><div class="rc-sec-h">Radio</div><div class="sl-grid">
+            ${fld('System', `<select class="select" data-k="system"><option value="analog" ${p.system === 'hdzero' ? '' : 'selected'}>Analog</option><option value="hdzero" ${p.system === 'hdzero' ? 'selected' : ''}>HDZero</option></select>`, 'The video system the pilot flies. HDZero: Raceband channels only, decoded at 40 MS/s (about one CPU core per HDZero pilot).')}
+            ${fld('Channel', `<select class="select" data-k="mhz">${channelOptions(p.mhz, p.channel, p.system === 'hdzero')}</select>`)}
+            ${fld('Video', `<select class="select" data-k="video">${videoOpts(p)}</select>`, 'Video from the adapter, or from a USB video receiver / capture card (set its channel on the receiver itself). With USB video the adapter only times laps (none needed with RotorHazard).')}
+            ${fld('Adapter', `<select class="select" data-k="adapter">${adapterOpts(p)}</select>`, 'Which adapter this slot uses. Auto: whichever is free. Name adapters on Adapters &amp; scan.')}
+            ${fld('Diversity', '<span class="sl-val" data-k="abinfo"></span>', 'Settings → Diversity: both antennas combined')}
+            ${fld('Picture', `<select class="select" data-k="shape"><option value="0" ${p.shape ? '' : 'selected'}>Auto</option><option value="1" ${p.shape === 1 ? 'selected' : ''}>4:3</option><option value="2" ${p.shape === 2 ? 'selected' : ''}>16:9</option></select>`, 'The camera&#39;s picture shape (analog). 16:9: a 16:9 camera squeezes its picture into the 4:3 frame; it is shown 16:9 with black bars above and below, in the same box. Auto: 16:9 when the camera sends the widescreen signal (PAL WSS / NTSC ID-1). Many FPV cameras don&#39;t: then pick 16:9.')}
+            ${rx ? fld('Gain', `<div class="row tight" style="flex-wrap:nowrap"><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? 30 : p.gain_db}" style="width:64px"><span class="faint">dB</span><button class="btn btn-sm btn-ghost" data-act="autogain" title="Set from the strongest signal of the last 20 s">Auto</button></div>`) : ''}
+          </div></section>
+          ${rx ? '' : `<section class="sl-sec"><div class="rc-sec-h">Timing</div><div class="sl-grid one">
+            ${fld('Quad', p.pilot_id ? `<div class="sl-qp" data-qp-slot="${p.slot}"></div>` : '<span class="faint sl-val">Guest: no quads</span>', 'The quad this pilot flies: its gate timing (and RotorHazard levels) are kept with it', 'div')}
+            ${fld('Gate', `<div class="sl-val"><a class="btn btn-sm" href="#/timing/${p.slot}">Tune gate</a></div>`, '', 'div')}</div></section>`}
+          <section class="sl-sec"><div class="rc-sec-h">Outputs</div><div class="sl-grid one">
+            ${fld('OBS browser source', `<div class="sl-val sl-url"><span class="mono" title="${esc(p.url)}">${esc(String(p.url).split('/').slice(3).map(x => '/' + x).join(''))}</span><button class="btn btn-sm" data-act="copy" title="Copy ${esc(p.url)}">Copy</button></div>`, '', 'div')}
+            ${vcamOk() ? fld('Camera', '<div class="sl-val sl-cam"><input type="checkbox" class="switch" data-k="cam"><span class="faint" data-k="camname"></span></div>', `Listed as “${esc(camName(p.slot))}” in Discord, FPV Trackside, OBS and other programs (restart them to see a new one)`) : ''}</div></section>
+        </div>
+      </div>`).join('') : `<div class="card empty"><b>No ${noun}s</b>Add the first one above.</div>`;
+      // each pilot's quad (their gate timing), picked here too
     }
     for (const p of slots) {
-      const tr = rows.querySelector(`tr[data-slot="${p.slot}"]`);
+      const tr = rows.querySelector(`.sl-card[data-slot="${p.slot}"]`);
       if (!tr) continue;
       const gl = p.glitches, gh = statePill(p) + (p.video_error || p.video_format ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(p.video_error || p.video_format)}</div>` : '') + (p.share_note ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px;max-width:260px;white-space:normal">${esc(p.share_note)}</div>` : '') + (gl && (gl.restarts || gl.rephases || gl.lost) ? `<div class="faint" style="font-size:var(--fs-xs);margin-top:2px" title="Since the adapter opened. USB restarts: the stream paused and restarted. Re-syncs: the picture jumped and the decoder caught up. Lost: the picture was lost and found again. Each shows as a brief tear or roll.">USB restarts ${gl.restarts} · re-syncs ${gl.rephases}${gl.lost ? ` · lost ${gl.lost}` : ''}</div>` : '');
       const sc = tr.querySelector('[data-k=state]');
       if (sc.innerHTML !== gh) sc.innerHTML = gh;
       const ai = tr.querySelector('[data-k=abinfo]'), h = abInfo(p);
       if (ai.innerHTML !== h) ai.innerHTML = h;
+      const ao = tr.querySelector('[data-k=shape] option[value="0"]'), at = p.wide_signal === 1 ? 'Auto · 16:9' : p.wide_signal === 0 ? 'Auto · 4:3' : 'Auto';
+      if (ao && ao.textContent !== at) ao.textContent = at;  // what the camera's widescreen signal says
       const cam = tr.querySelector('[data-k=cam]');
       if (cam && document.activeElement !== cam) {
         cam.checked = camOn(p.slot);
@@ -456,7 +494,7 @@ views.pilots = el => {
     }
   }
   rows.addEventListener('change', async e => {
-    const tr = e.target.closest('tr'), k = e.target.dataset.k;
+    const tr = e.target.closest('.sl-card'), k = e.target.dataset.k;
     if (!tr || !k) return;
     const n = tr.dataset.slot;
     if (k === 'gain') await post(`/api/gate/${n}`, {gain_db: Math.max(0, Math.min(45, Number(e.target.value) || 0))});
@@ -468,6 +506,16 @@ views.pilots = el => {
       await post(`/api/pilots/${n}`, {video: e.target.value});
       const c = CAPTURES.find(x => x.id === e.target.value);
       toast(!c ? `Slot ${n}: video from the adapter` : c.net ? `Slot ${n}: video from feed node ${c.name} (it tunes to ${S.state.slots[n - 1].channel} itself)` : `Slot ${n}: video from ${c.name}. Set the receiver to ${S.state.slots[n - 1].channel} yourself.`);
+    }
+    else if (k === 'system') {
+      await post(`/api/pilots/${n}`, {system: e.target.value});
+      await pollState();
+      const sl = S.state.slots[n - 1];
+      toast(e.target.value === 'hdzero' ? `Slot ${n}: HDZero on ${sl.channel}` : `Slot ${n}: analog video`);
+    }
+    else if (k === 'shape') {
+      await post(`/api/pilots/${n}`, {shape: Number(e.target.value)});
+      toast(`Slot ${n}: picture ${['auto (16:9 when the camera says so)', '4:3', '16:9'][Number(e.target.value)]}`);
     }
     else if (k === 'adapter') {
       await post(`/api/pilots/${n}`, {adapter: e.target.value});
@@ -487,11 +535,11 @@ views.pilots = el => {
   });
   rows.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input')) e.target.blur(); });
   // the device list again when a picker opens (a receiver plugged in since)
-  rows.addEventListener('focusin', e => { if (e.target.dataset.k === 'video') loadCaptures().then(() => { const v = e.target.value; const p = S.state.slots[e.target.closest('tr').dataset.slot - 1]; e.target.innerHTML = videoOpts(p); e.target.value = v; }); });
+  rows.addEventListener('focusin', e => { if (e.target.dataset.k === 'video') loadCaptures().then(() => { const v = e.target.value; const p = S.state.slots[e.target.closest('.sl-card').dataset.slot - 1]; e.target.innerHTML = videoOpts(p); e.target.value = v; }); });
   rows.addEventListener('click', async e => {
     const b = e.target.closest('[data-act]');
     if (!b) return;
-    const n = b.closest('tr').dataset.slot, p = S.state.slots[n - 1];
+    const n = b.closest('.sl-card').dataset.slot, p = S.state.slots[n - 1];
     if (b.dataset.act === 'copy') copy(p.url);
     if (b.dataset.act === 'autogain') {
       const g = await post(`/api/gate/${n}/autogain`);
@@ -585,7 +633,7 @@ views.obs = el => {
     <div class="view-head"><h1>OBS</h1><span class="sub">Everything to put in OBS: each feed as a source.</span></div>
     <div class="card"><div class="card-h"><h3>Sources</h3><div class="spacer"></div><span class="faint">OBS: Sources → + → Browser, paste the URL, set the size shown</span></div>
       <div class="card-b flush" id="o-src"></div></div>
-    <p class="hint">Raw video (<span class="mono">/feed/N.mjpg</span>) is 720 × 480 with non-square pixels: in OBS, right-click it → Transform →
+    <p class="hint">Raw video (<span class="mono">/feed/N.mjpg</span>) is 720 × 480 with non-square pixels (an HDZero pilot's is 960 × 720, already 4:3): in OBS, right-click it → Transform →
     Edit Transform → Bounding Box Type <b>Stretch to bounds</b>, 4:3. For every source, right-click → Scale Filtering → <b>Lanczos</b>.</p>`;
 
   // ---------------- sources
@@ -620,8 +668,7 @@ views.obs = el => {
       const url = base + x.path;
       html += `<div class="o-src" data-key="${x.key}"><div class="o-main"><div class="o-t">${x.title}</div><div class="o-what">${x.what}</div>
           ${x.opt ? `<div class="o-opt">${x.opt}</div>` : ''}
-          <div class="row tight o-url"><span class="mono">${esc(url)}</span><button class="btn btn-sm" data-copy="${esc(url)}">Copy</button>
-            <span class="pill plain">${x.size}</span><div class="spacer"></div>
+          <div class="o-url"><span class="mono o-urlbox" title="${esc(url)}">${esc(url)}</span><span class="o-size">${x.size}</span><button class="btn btn-sm" data-copy="${esc(url)}">Copy</button>
             ${x.raw ? '' : `<button class="btn btn-sm btn-ghost" data-prev="${x.key}">${open.has(x.key) ? 'Hide preview' : 'Preview'}</button>`}</div></div>
         ${open.has(x.key) ? `<div class="o-prev${x.aspect ? ' feed' : ''}"><iframe src="${esc(x.path)}" title="preview" loading="lazy"></iframe></div>` : ''}</div>`;
     }
@@ -652,12 +699,12 @@ const SETTINGS_SECTIONS = [
   ['data', 'Network', 'Other devices', ''],
 ];
 views.settings = (el, arg) => {
-  const secs = SETTINGS_SECTIONS.filter(x => !(isRx() && x[3]));
-  let sec = secs.some(x => x[0] === arg) ? arg : (() => { try { return localStorage.getItem('settings.sec'); } catch { return null; } })();
-  if (!secs.some(x => x[0] === sec)) sec = secs[0][0];
+  const sections = SETTINGS_SECTIONS.filter(x => !(isRx() && x[3]));
+  let sec = sections.some(x => x[0] === arg) ? arg : (() => { try { return localStorage.getItem('settings.sec'); } catch { return null; } })();
+  if (!sections.some(x => x[0] === sec)) sec = sections[0][0];
   el.innerHTML = `
     <div class="view-head"><h1>Settings</h1><span class="sub">Saved on this PC and applied straight away unless noted.</span></div>
-    <div class="set-layout"><nav class="set-nav" id="set-nav">${secs.map(([k, t, d, c]) => `<a href="#/settings/${k}" data-sec="${k}" class="${c}">
+    <div class="set-layout"><nav class="set-nav" id="set-nav">${sections.map(([k, t, d, c]) => `<a href="#/settings/${k}" data-sec="${k}" class="${c}">
         <b>${t}</b><span>${d}</span></a>`).join('')}</nav>
     <div class="set-body">
     <div class="card" data-sec="receivers"><div class="card-h"><h3>Channels</h3></div><div class="card-b" style="padding-top:0;padding-bottom:0">
@@ -740,13 +787,13 @@ views.settings = (el, arg) => {
       <div class="setting"><div><div class="setting-t">Trackside computer</div>
         <div class="setting-d">127.0.0.1 when Trackside runs on this computer; otherwise its address on the network (e.g. 192.168.1.20),
         for example to send a Raspberry Pi's feeds to the Trackside PC.</div></div>
-        <input class="input" data-s="ts_host" data-t="str" style="width:160px"></div>
+        <input class="input" data-s="ts_host" data-t="str"></div>
       <div class="setting"><div><div class="setting-t">First port, frame rate and quality</div>
         <div class="setting-d">Pilot 1 uses the first port, pilot 2 the next, and so on (Trackside starts at 19301). 30 frames a second is
         plenty for a screen and halves the work; 2500 kbit/s per pilot looks clean.</div></div>
-        <div class="row"><input class="input num" data-s="ts_port" type="number" min="1" max="65000" style="width:80px">
-        <select class="select" data-s="ts_fps"><option value="30">30 fps</option><option value="60">60 fps</option></select>
-        <input class="input num" data-s="ts_kbps" type="number" min="300" max="20000" step="100" style="width:80px"><span class="faint">kbit/s</span></div></div>
+        <div class="sc-grid three"><label class="sl-f"><span>First port</span><input class="input num" data-s="ts_port" type="number" min="1" max="65000"></label>
+        <label class="sl-f"><span>Frame rate</span><select class="select" data-s="ts_fps"><option value="30">30 fps</option><option value="60">60 fps</option></select></label>
+        <label class="sl-f"><span>Quality <i>kbit/s</i></span><input class="input num" data-s="ts_kbps" type="number" min="300" max="20000" step="100"></label></div></div>
       <div class="setting"><div><div class="setting-t">Picture shape</div>
         <div class="setting-d">Trackside shows each stream in a 4:3 pilot view, so <b>Fill</b> (recommended) sends the picture filling the stream
         and Trackside brings it back to its true 4:3 shape. <b>Side bars</b> keeps it 4:3 inside a 16:9 stream with black bars either side:
@@ -966,10 +1013,62 @@ views.node = el => {
   return {unmount() { alive = false; off(); if (vid) vid.close(); }};
 };
 
+// CPU use (Log page): every named thread's processor time from the OS (GET /api/perf, % of ONE core over ~1 s),
+// a row per pilot slot (its radio, decoder, recording, ...) and the shared work below.
+const PERF_JOBS = [['usb', 'USB'], ['sim signal', 'Sim signal'], ['demod', 'Demod'], ['decode', 'Decode'], ['decode 2', 'Decode 2'],
+  ['pictures', 'Pictures'], ['DVR', 'DVR'], ['Trackside', 'Trackside']];
+function perfCard(el) {
+  const host = $('#perf', el);
+  let text = '';
+  const pct = v => (v >= 0.05 ? `${v < 10 ? v.toFixed(1) : Math.round(v)}%` : '–');
+  const draw = p => {
+    if (!p.seconds) { host.innerHTML = '<div class="card-b hint">Measuring…</div>'; return; }
+    const slots = new Map(), shared = [];
+    for (const t of p.threads) {
+      const m = /^(slot \d+|scanner) (.+)$/.exec(t.name);
+      if (!m) { shared.push(t); continue; }
+      if (!slots.has(m[1])) slots.set(m[1], {jobs: {}, total: 0});
+      const s = slots.get(m[1]);
+      s.jobs[m[2]] = (s.jobs[m[2]] || 0) + t.cpu;
+      s.total += t.cpu;
+    }
+    // a slot with nothing running (its recorder waiting, no radio) is left out
+    const rows = [...slots].filter(([, s]) => s.total >= 0.05 || Object.keys(s.jobs).some(j => j !== 'DVR' && j !== 'Trackside'))
+      .sort((a, b) => (a[0] === 'scanner') - (b[0] === 'scanner') || parseInt(a[0].slice(5)) - parseInt(b[0].slice(5)));
+    const cols = PERF_JOBS.filter(([k]) => rows.some(([, s]) => k in s.jobs));
+    const who = k => {
+      if (k === 'scanner') return 'Scanner';
+      const n = Number(k.slice(5)), sl = S.state?.slots?.[n - 1];
+      return `${n}${sl?.used && sl.name ? ` · ${esc(sl.name)}` : ''}`;
+    };
+    if (p.other >= 0.05) shared.push({name: 'other (not named: USB library, system)', n: 0, cpu: p.other});
+    shared.sort((a, b) => b.cpu - a.cpu);
+    const whole = p.total / p.cores;
+    $('#perf-sum', el).textContent = `${(p.total / 100).toFixed(2)} cores · ${whole.toFixed(1)}% of this PC (${p.cores} threads)`;
+    host.innerHTML = `<div class="card-b flush"><table class="table perf-t">
+        <thead><tr><th>Slot</th>${cols.map(([, l]) => `<th class="r">${l}</th>`).join('')}<th class="r">Total</th></tr></thead>
+        <tbody>${rows.map(([k, s]) => `<tr><td>${who(k)}</td>${cols.map(([j]) => `<td class="r">${pct(s.jobs[j] || 0)}</td>`).join('')}<td class="r"><b>${pct(s.total)}</b></td></tr>`).join('') ||
+          `<tr><td colspan="${cols.length + 2}" class="hint">No radios running</td></tr>`}</tbody></table>
+      <table class="table perf-t"><thead><tr><th>Shared</th><th class="r">Threads</th><th class="r">CPU</th></tr></thead>
+        <tbody>${shared.filter(t => t.cpu >= 0.05).map(t => `<tr><td>${esc(t.name)}</td><td class="r">${t.n || ''}</td><td class="r">${pct(t.cpu)}</td></tr>`).join('') ||
+          '<tr><td colspan="3" class="hint">Nothing else busy</td></tr>'}</tbody></table></div>`;
+    text = `Play League ${$('#brand-ver')?.textContent || ''}: ${$('#perf-sum', el).textContent} (% = one core)\n` +
+      rows.map(([k, s]) => `${k}: ${Object.entries(s.jobs).filter(([, v]) => v >= 0.05).map(([j, v]) => `${j} ${pct(v)}`).join(', ')} = ${pct(s.total)}`).join('\n') +
+      '\n' + shared.filter(t => t.cpu >= 0.05).map(t => `${t.name}${t.n > 1 ? ` (${t.n})` : ''}: ${pct(t.cpu)}`).join('\n');
+  };
+  $('#perf-copy', el).onclick = () => text && copy(text);
+  return draw;
+}
+
 views.log = el => {
-  el.innerHTML = `<div class="view-head"><h1>Log</h1></div><div class="card"><div class="log" id="log"></div></div>`;
+  el.innerHTML = `<div class="view-head"><h1>Log</h1></div>
+    <div class="card"><div class="card-h"><h3>CPU use</h3><span class="hint">% of one core, from the system's own count, every 2 s</span><div class="spacer"></div>
+      <span class="mono muted" id="perf-sum"></span><button class="btn btn-sm" id="perf-copy">Copy</button></div><div id="perf"></div></div>
+    <div class="card"><div class="log" id="log"></div></div>`;
   const box = $('#log', el);
   let seq = 0, alive = true;
+  const perf = perfCard(el);
+  const stopPerf = every(2000, async () => perf(await get('/api/perf')), () => alive);
   const stop = every(500, async () => {
     const j = await get('/api/log?since=' + seq);
     if (!j.lines.length) return;
@@ -979,7 +1078,7 @@ views.log = el => {
     while (box.childElementCount > 1000) box.firstElementChild.remove();
     if (atEnd) box.scrollTop = box.scrollHeight;
   }, () => alive);
-  return {unmount() { alive = false; stop(); }};
+  return {unmount() { alive = false; stop(); stopPerf(); }};
 };
 
 // ---------------------------------------------------------------- start
@@ -993,7 +1092,9 @@ views.log = el => {
   every(400, pollState);
   // live events: a pass, a phase change or a league edit refreshes at once (the poll is the fallback)
   let soon = 0;
+  renderObsSwitch();
   events(e => {
+    if (e.type === 'obs') { S.settings.obs_sources = e.on; renderObsSwitch(); return; }  // (switched from another device)
     if (e.type === 'league' || e.type === 'heat') for (const fn of leagueListeners) fn(e);
     if (!soon) soon = setTimeout(() => { soon = 0; pollState().catch(() => {}); }, 30);
   });

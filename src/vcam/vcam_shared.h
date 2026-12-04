@@ -12,7 +12,7 @@ namespace arx::vcam {
 constexpr uint32_t kMagic = 0x43564C50;  // "PLVC"
 constexpr uint32_t kVersion = 1;
 constexpr int kSlots = 8;
-constexpr int kMaxW = 768, kMaxH = 576;  // PAL 720 x 576 with room to spare
+constexpr int kMaxW = 960, kMaxH = 720;  // HDZero 960 x 720 (analog: PAL 720 x 576 at most)
 constexpr int kOutW = 640, kOutH = 480;  // what the cameras give: 4:3, square pixels
 
 struct Header {

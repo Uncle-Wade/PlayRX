@@ -1,12 +1,16 @@
 #include "feed_server.h"
 
 #include "net.h"
+#include "perf.h"
 #ifdef _WIN32
 #include <objbase.h>
 #include <wincodec.h>
 #include <bcrypt.h>
 #include <fcntl.h>
 #include <io.h>
+#ifdef ARX_TURBOJPEG
+#include <turbojpeg.h>
+#endif
 #elif defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
 #include <turbojpeg.h>
@@ -21,6 +25,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <sstream>
+#include <fstream>
+#include <vector>
 #include <stdexcept>
 
 namespace arx {
@@ -76,6 +82,13 @@ void send_response(SOCKET s, const char *status, const char *type, const std::st
   send_all(s, body.data(), body.size());
 }
 
+// one picture taker for as long as it lives (FeedServer::watched)
+struct Watching {
+  std::atomic<int> &n;
+  explicit Watching(std::atomic<int> &c) : n(c) { n++; }
+  ~Watching() { n--; }
+};
+
 // "/pilot/3?name=0" -> slot 3 (0 if the prefix does not match or the number is out of range)
 int slot_from(const std::string &path, const char *prefix) {
   const size_t n = std::strlen(prefix);
@@ -86,8 +99,9 @@ int slot_from(const std::string &path, const char *prefix) {
 
 }  // namespace
 
-#ifndef _WIN32
-// macOS: libjpeg-turbo straight from the decoder's BGRX (one compressor per thread)
+#if !defined(_WIN32) || defined(ARX_TURBOJPEG)
+// libjpeg-turbo straight from the decoder's BGRX (one compressor per thread). Windows too when it is built in:
+// about a third less time per picture than WIC (0.42 vs 0.63 ms at 720 x 480, same size), and no BGR copy first.
 bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<uint8_t> &out) {
   if (w <= 0 || h <= 0) return false;
   thread_local tjhandle tj = tjInitCompress();
@@ -95,7 +109,8 @@ bool encode_jpeg(const uint8_t *bgrx, int w, int h, float quality, std::vector<u
   unsigned char *buf = nullptr;
   unsigned long n = 0;
   const int q = std::clamp(static_cast<int>(quality * 100 + 0.5f), 1, 100);
-  if (tjCompress2(tj, bgrx, w, 0, h, TJPF_BGRX, &buf, &n, TJSAMP_420, q, TJFLAG_FASTDCT) != 0) {
+  // the accurate DCT (not TJFLAG_FASTDCT): with SIMD it costs little, and the picture is the point
+  if (tjCompress2(tj, bgrx, w, 0, h, TJPF_BGRX, &buf, &n, TJSAMP_420, q, 0) != 0) {
     tjFree(buf);
     return false;
   }
@@ -180,6 +195,11 @@ const std::vector<uint8_t> &FeedServer::blank() {
   return _blank_jpeg;
 }
 
+void FeedServer::set_broadcast(bool on) {
+  _broadcast = on;
+  notify_any();  // the OBS pages' senders wake and stop (or start) at once
+}
+
 void FeedServer::notify_any() {
   {
     std::lock_guard<std::mutex> l(_any_m);
@@ -243,8 +263,12 @@ std::string FeedServer::url(int slot) const {
 void FeedServer::push(int slot, const uint8_t *bgrx, int w, int h) {
   if (slot < 1 || slot > kMaxSlots) return;
   Slot &s = _slots[slot];
+  const bool watched_now = watched();
   {
     std::lock_guard<std::mutex> l(s.m);
+    // nobody watching: keep a picture every 250 ms (a snapshot, a new player's first picture, "live" in /api/slots)
+    // instead of copying every one (1.4 MB each)
+    if (!watched_now && !s.bgrx.empty() && s.w == w && s.h == h && now_ms() - s.t_ms < 250) return;
     s.bgrx.assign(bgrx, bgrx + static_cast<size_t>(w) * h * 4);
     s.w = w;
     s.h = h;
@@ -299,6 +323,7 @@ bool FeedServer::jpeg_of(int slot, uint64_t &seq, std::vector<uint8_t> &out) {
 }
 
 void FeedServer::accept_loop() {
+  perf::name_thread("web server");
   while (!_stop) {
 #ifndef _WIN32
     // closing the listening socket does not wake accept() on macOS: wait a little at a time instead
@@ -330,6 +355,7 @@ void FeedServer::accept_loop() {
 
 void FeedServer::serve(uintptr_t sock) {
   SOCKET s = static_cast<SOCKET>(sock);
+  perf::name_thread("web requests");  // renamed below for the long-lived jobs (video, events)
   std::string req;
   char buf[2048];
   while (req.find("\r\n\r\n") == std::string::npos && req.size() < 16384) {
@@ -375,6 +401,7 @@ void FeedServer::serve(uintptr_t sock) {
     }
   }
   if (!ws_key.empty() && ws_events) {
+    perf::name_thread("live events");
     serve_events(sock, ws_key);
   } else if (!ws_key.empty()) {
     // ?slots=1,2,3 (default: every slot)
@@ -390,7 +417,7 @@ void FeedServer::serve(uintptr_t sock) {
       }
     if (want.empty())
       for (int i = 1; i <= kMaxSlots; i++) want.push_back(i);
-    serve_ws(sock, ws_key, want);
+    serve_ws(sock, ws_key, want, path.find("obs=1") != std::string::npos);
   } else if (method == "GET" && _node_levels && (n = slot_from(path, "/node/stream/"))) {
     serve_node(sock, n);
   } else if (_handler && _handler(method, path, body, h_status, h_type, h_out)) {
@@ -439,6 +466,8 @@ void FeedServer::serve_mjpeg(uintptr_t sock, int slot) {
   uint64_t sent = ~0ull;
   int64_t last_send = 0;
   std::vector<uint8_t> j;
+  Watching w(_viewers);
+  perf::name_thread("video MJPEG");
   while (!_stop) {
     {
       // wait for a picture newer than the last one sent (or time out to keep the stream alive)
@@ -540,13 +569,15 @@ bool ws_send(SOCKET s, uint8_t opcode, const uint8_t *a, size_t an, const uint8_
 }
 }  // namespace
 
-void FeedServer::serve_ws(uintptr_t sock, const std::string &key, const std::vector<int> &slots) {
+void FeedServer::serve_ws(uintptr_t sock, const std::string &key, const std::vector<int> &slots, bool obs) {
   SOCKET s = static_cast<SOCKET>(sock);
   if (!send_str(s, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                    "Sec-WebSocket-Accept: " + ws_accept(key) + "\r\n\r\n"))
     return;
   std::vector<uint64_t> sent(kMaxSlots + 1, ~0ull);
   std::vector<uint8_t> j;
+  Watching w(obs ? _obs_viewers : _viewers);
+  perf::name_thread(obs ? "video to OBS" : "video to app");  // (JPEG encoding happens on these threads)
   while (!_stop) {
     uint64_t any;
     {
@@ -564,6 +595,7 @@ void FeedServer::serve_ws(uintptr_t sock, const std::string &key, const std::vec
       if (k <= 0 || (in[0] & 0x0F) == 0x8) break;
     }
     for (int n : slots) {
+      if (obs && !_broadcast) break;  // the OBS switch is off: no pictures, nothing encoded for this page
       uint64_t seq = 0;
       if (!jpeg_of(n, seq, j) || seq == sent[n]) continue;
       const uint8_t tag = static_cast<uint8_t>(n);
@@ -583,6 +615,8 @@ void FeedServer::serve_node(uintptr_t sock, int slot) {
   int one = 1;
   setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof one);
   if (!send_str(s, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")) return;
+  Watching w(_viewers);
+  perf::name_thread("feed node out");
   _node_streams[slot]++;
   auto msg = [&](uint8_t type, const uint8_t *p, size_t n) {
     uint8_t h[5] = {type, static_cast<uint8_t>(n), static_cast<uint8_t>(n >> 8), static_cast<uint8_t>(n >> 16), static_cast<uint8_t>(n >> 24)};

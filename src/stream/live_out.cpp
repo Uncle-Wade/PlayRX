@@ -1,5 +1,6 @@
 // Live video out (FPV Trackside / RTMP): see live_out.h.
 #include "live_out.h"
+#include "perf.h"
 
 #include <algorithm>
 #include <chrono>
@@ -36,14 +37,17 @@ std::string jq(const std::string &s) {
 }
 
 // The picture (any size: 720 x 480 NTSC, 720 x 576 PAL) scaled into the kW x kH frame (bilinear): filling it, or
-// (bars) kept 4:3 in the middle with black bars either side
-void compose(const uint8_t *src, int sw, int sh, std::vector<uint8_t> &dst, bool bars) {
+// (bars) kept 4:3 in the middle with black bars either side. wide: a 16:9 camera's picture (squeezed into the 4:3
+// frame): with bars it fills the 16:9 frame; without, it fills the width at 3/4 of the height (Trackside's squeeze
+// back to 4:3 then shows it 16:9 with black bars above and below).
+void compose(const uint8_t *src, int sw, int sh, std::vector<uint8_t> &dst, bool bars, bool wide) {
   constexpr int W = LiveOut::kW, H = LiveOut::kH;
-  const int PW = bars ? H * 4 / 3 : W, X0 = (W - PW) / 2;
+  const int PW = bars && !wide ? H * 4 / 3 : W, X0 = (W - PW) / 2;
+  const int PH = wide && !bars ? H * 3 / 4 : H, Y0 = (H - PH) / 2;
   dst.assign(static_cast<size_t>(W) * H * 4, 0);
   if (!src || sw < 2 || sh < 2) return;
-  for (int y = 0; y < H; y++) {
-    const float fy = (y + 0.5f) * sh / H - 0.5f;
+  for (int y = Y0; y < Y0 + PH; y++) {
+    const float fy = (y - Y0 + 0.5f) * sh / PH - 0.5f;
     const int y0 = std::clamp(static_cast<int>(fy), 0, sh - 2);
     const float wy = std::clamp(fy - y0, 0.f, 1.f);
     const uint8_t *r0 = src + static_cast<size_t>(y0) * sw * 4, *r1 = r0 + static_cast<size_t>(sw) * 4;
@@ -68,6 +72,7 @@ struct LiveOut::Out {
   std::condition_variable cv;
   std::vector<uint8_t> back;  // the newest picture from the decoder
   int w = 0, h = 0;
+  bool wide = false;  // a 16:9 camera's picture
   bool fresh = false, active = false;
   // status (under m)
   std::string state = "off", error;
@@ -109,13 +114,13 @@ std::string LiveOut::url(int slot) {
   return "rtmp://" + _host + ":" + std::to_string(_port + slot - 1) + "/live/pilot" + std::to_string(slot);
 }
 
-void LiveOut::frame(int slot, const uint8_t *bgrx, int w, int h) {
+void LiveOut::frame(int slot, const uint8_t *bgrx, int w, int h, bool wide) {
   if (slot < 1 || slot > kSlots || _stop) return;
   Out &o = *_out[slot];
   std::unique_lock<std::mutex> l(o.m, std::try_to_lock);
   if (!l.owns_lock() || !o.active) return;  // busy taking the last one: skip this picture, never wait
   o.back.assign(bgrx, bgrx + static_cast<size_t>(w) * h * 4);
-  o.w = w, o.h = h;
+  o.w = w, o.h = h, o.wide = wide;
   o.fresh = true;
 }
 
@@ -153,6 +158,7 @@ std::string LiveOut::status_json() {
 }
 
 void LiveOut::run(Out &o) {
+  arx::perf::name_thread("slot " + std::to_string(o.slot) + " Trackside");
 #ifdef _WIN32
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 #endif
@@ -169,6 +175,7 @@ void LiveOut::run(Out &o) {
   };
   std::vector<uint8_t> pic, canvas;
   int pw = 0, ph = 0;
+  bool pwide = false;
   while (!_stop) {
     bool on, active, bars;
     std::string host;
@@ -194,7 +201,7 @@ void LiveOut::run(Out &o) {
       std::lock_guard<std::mutex> l(o.m);
       if (o.fresh) {
         pic.swap(o.back);
-        pw = o.w, ph = o.h;
+        pw = o.w, ph = o.h, pwide = o.wide;
         o.fresh = false;
         return true;
       }
@@ -233,7 +240,7 @@ void LiveOut::run(Out &o) {
       std::this_thread::sleep_until(next);
       next += tick;
       if (clk::now() > next + tick * 4) next = clk::now() + tick;  // fell behind: don't burst
-      if (take() || canvas.empty()) compose(pic.empty() ? nullptr : pic.data(), pw, ph, canvas, bars);
+      if (take() || canvas.empty()) compose(pic.empty() ? nullptr : pic.data(), pw, ph, canvas, bars, pwide);
       const int64_t t100 = std::chrono::duration_cast<std::chrono::nanoseconds>(clk::now() - t0).count() / 100;
       bool key = false;
       if (!enc.encode(canvas.data(), t100, nals, key)) {
@@ -295,7 +302,7 @@ void LiveOut::run(Out &o) {
       std::this_thread::sleep_until(next);
       next += tick;
       if (clk::now() > next + tick * 4) next = clk::now() + tick;
-      if (take() || canvas.empty()) compose(pic.empty() ? nullptr : pic.data(), pw, ph, canvas, bars);
+      if (take() || canvas.empty()) compose(pic.empty() ? nullptr : pic.data(), pw, ph, canvas, bars, pwide);
       const uint8_t *p = canvas.data();
       size_t n = canvas.size();
       while (n > 0) {

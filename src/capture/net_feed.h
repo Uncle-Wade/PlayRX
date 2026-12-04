@@ -46,7 +46,8 @@ class NetFeed {
              FrameSink frames, LevelSink levels);
   // release: tell the node it may give the slot to someone else
   void stop(bool release);
-  void set_pilot(const std::string &name, double mhz, const std::string &channel, double gain_db);  // gain_db < 0: the chip's AGC
+  // gain_db < 0: the chip's AGC; hdz: the pilot flies HDZero (the node decodes that instead of analog)
+  void set_pilot(const std::string &name, double mhz, const std::string &channel, double gain_db, bool hdz = false);
   const std::string &id() const { return _id; }
   bool connected() const;
   int64_t last_frame_ms() const;  // steady ms of the newest picture (0 none)

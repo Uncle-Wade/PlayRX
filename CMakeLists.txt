@@ -92,13 +92,13 @@ set(SIM_SOURCES src/sim/sim_receiver.cpp src/sim/sim_adapters.cpp)
 
 # ---------------------------------------------------------------------------------------------------- Windows
 if(WIN32)
-  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/combine.cpp
+  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/platform/win_libusb_env.cpp src/stream/live_out.cpp
                  src/stream/rtmp.cpp src/stream/live_encoder_win.cpp src/vcam/vcam_writer.cpp src/lowlat/lowlat_win.cpp src/capture/capture_win.cpp
                  src/capture/net_feed.cpp)
   set(APP_INCLUDES src/capture src/vcam src/lowlat src/stream src/platform src/radio src/feeds src/sim src/timing)
   # the window: WebView2 through webview (header-only, MSYS2 mingw-w64-ucrt-x86_64-webview)
-  set(APP_LIBS kepyur_dsp wsdrcore user32 shell32 ws2_32 windowscodecs ole32 oleaut32 advapi32 shlwapi version bcrypt winmm
+  set(APP_LIBS kepyur_dsp hdz_dsp wsdrcore user32 shell32 ws2_32 windowscodecs ole32 oleaut32 advapi32 shlwapi version bcrypt winmm
                mf mfplat mfreadwrite mfuuid uuid strmiids d3d11 dxgi setupapi cfgmgr32 powrprof)
 
   add_executable(PlayRX WIN32 ${APP_COMMON} src/radio/adapters.cpp)
@@ -133,7 +133,7 @@ if(WIN32)
 elseif(APPLE)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
-  set(MAC_COMMON src/app/main.cpp src/app/mac_window.mm src/radio/radio.cpp src/radio/combine.cpp
+  set(MAC_COMMON src/app/main.cpp src/platform/perf.cpp src/app/mac_window.mm src/radio/radio.cpp src/radio/radio_hdz.cpp src/radio/combine.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/stream/live_out.cpp src/stream/rtmp.cpp
                  src/stream/live_encoder_mac.mm src/capture/capture_stub.cpp src/capture/net_feed.cpp)
   set(MAC_INCLUDES src/capture src/stream src/platform src/app src/radio src/feeds src/sim src/timing third_party/webview)
@@ -156,7 +156,7 @@ elseif(APPLE)
     add_executable(${t} MACOSX_BUNDLE ${MAC_COMMON} ${extra})
     target_compile_definitions(${t} PRIVATE ${defs})
     target_include_directories(${t} BEFORE PRIVATE ${MAC_INCLUDES})
-    target_link_libraries(${t} PRIVATE kepyur_dsp wsdrcore PkgConfig::TURBOJPEG
+    target_link_libraries(${t} PRIVATE kepyur_dsp hdz_dsp wsdrcore PkgConfig::TURBOJPEG
                           "-framework Cocoa" "-framework WebKit" "-framework AVFoundation" "-framework CoreMedia"
                           "-framework CoreVideo" "-framework VideoToolbox" "-framework Foundation")
     target_compile_options(${t} PRIVATE -O2 -Wall -Wno-format)
@@ -192,7 +192,7 @@ else()
       message(STATUS "Linux: WebKitGTK not found (webkit2gtk-4.1): headless only")
     endif()
   endif()
-  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/combine.cpp src/feeds/feed_server.cpp
+  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp src/feeds/feed_server.cpp
                    src/timing/timing.cpp src/stream/live_out.cpp src/capture/capture_stub.cpp src/capture/net_feed.cpp)
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")
   add_executable(PlayRX ${LINUX_COMMON} src/radio/adapters.cpp)
@@ -203,7 +203,7 @@ else()
   foreach(t PlayRX PlayRX_sim)
     target_compile_definitions(${t} PRIVATE ARX_EDITION_RX)
     target_include_directories(${t} BEFORE PRIVATE src/capture src/stream src/platform src/app src/radio src/feeds src/sim src/timing)
-    target_link_libraries(${t} PRIVATE kepyur_dsp wsdrcore PkgConfig::TURBOJPEG Threads::Threads)
+    target_link_libraries(${t} PRIVATE kepyur_dsp hdz_dsp wsdrcore PkgConfig::TURBOJPEG Threads::Threads)
     if(WEBKIT_FOUND)
       target_compile_definitions(${t} PRIVATE ARX_LINUX_WINDOW)
       target_include_directories(${t} PRIVATE third_party/webview)

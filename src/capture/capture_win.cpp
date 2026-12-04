@@ -1,5 +1,6 @@
 // Video capture devices through Media Foundation (see capture.h).
 #include "capture.h"
+#include "perf.h"
 
 #include <windows.h>
 #include <mfapi.h>
@@ -119,6 +120,7 @@ std::string Capture::format() const {
 }
 
 void Capture::run(std::string id, Sink sink, int gen) {
+  arx::perf::name_thread("USB video capture");
   MfScope mf;
   IMFAttributes *at = nullptr, *ra = nullptr;
   IMFMediaSource *src = nullptr;

@@ -5,6 +5,7 @@
 //   scan   - sweep the analog FPV bands at 40 MS/s, list pilots (humps that pass a sync check)
 //   watch  - tune to one pilot and decode its video (frames to the FrameSink)
 //   timing - no video: the signal level of up to 3 neighbouring channels, for lap timing (AnalogRX)
+// Play League: a watch decodes analog or HDZero (radio_hdz.cpp: upstream kepyur's HDZero decoder, dsp/hdz).
 // The Receiver's sink only copies banks into a queue (wifi-sdr rule); everything else runs on the DSP thread.
 #pragma once
 #include <atomic>
@@ -18,6 +19,7 @@
 #include <vector>
 
 #include "combine.h"
+#include "hdz.h"
 #include "spectrum.h"
 #include "video.h"
 
@@ -26,6 +28,10 @@ class Receiver;
 }
 
 namespace kp {
+
+// Play League: the video system a watch decodes. HDZero: always 40 MS/s, 960 x 720 frames (Frame::std null).
+enum class Kind { Analog, Hdz };
+inline const char *kind_name(Kind k) { return k == Kind::Hdz ? "hdzero" : "analog"; }
 
 struct Pilot {
   double mhz = 0;        // measured carrier
@@ -50,9 +56,13 @@ public:
   void close();
   bool is_open() const;
   bool superspeed() const;
+  // Whose radio this is ("slot 2", "scanner"): its threads are named "<tag> usb", "<tag> demod", "<tag> decode", ...
+  // (arx::perf: the CPU readout, and the names Windows' tools show). Before open().
+  void set_tag(const std::string &tag) { _tag = tag; }
 
-  void scan();                 // then watch the previous pilot again, or the strongest found
-  void watch(double hz);
+  void scan();               // then watch the previous pilot again, or the strongest found
+  void watch(double hz, Kind kind = Kind::Analog);
+  Kind watch_kind() const;
   void idle();
   // AnalogRX timing only: no video; the signal level of each of these channels (up to kMaxTimed, all within
   // ~64 MHz of each other) for lap timing. One channel: 20 MS/s, the whole band's power (like watch). Several:
@@ -109,7 +119,10 @@ public:
   double gain_db();  // < 0: the chip's AGC
 
 private:
+  std::string _tag = "radio";
   enum class Mode { Idle, Scan, Watch, Timing };
+  Kind _watch_kind = Kind::Analog;  // under _m
+  Kind _live_kind = Kind::Analog;   // DSP thread: what the watch in hand decodes
   struct Bank {
     std::vector<uint8_t> data;
     uint64_t seq;
@@ -121,7 +134,7 @@ private:
   void dsp_loop();
   void decode_loop();
   void on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, double fs, double centre, double shift);
-  void tune(double hz, int rate_sel, bool watching = false);
+  void tune(double hz, int rate_sel, bool watching = false, bool hdz = false);
   void handle_watch(Bank &b);
   void handle_scan(Bank &b);
   void handle_timing(Bank &b);
@@ -228,6 +241,70 @@ private:
   int _tl_n = 0;
   std::vector<float> _tl_win;
   std::vector<cf> _tl_fa, _tl_fb;
+
+  // ---- HDZero (radio_hdz.cpp): DSP thread (unpack, gain, resampler) -> front-end thread (sync, FFT) ->
+  // equalizer thread (equalizer, data link, block decode, colour; whole frames to _frames). The two threads start
+  // with the first HDZero watch and end with close().
+  void handle_watch_hdz(Bank &b);
+  void begin_watch_hdz();  // DSP thread: a new HDZero watch
+  void reset_hdz();        // DSP thread: a mode change (what is queued is of the watch before)
+  void start_hdz();
+  void stop_hdz();
+  void hdz_frontend_loop();
+  void hdz_equalize_loop();
+  void hdz_gain(const Bank &b);
+  void status_hdz(std::ostream &o);
+  bool _hdz_started = false;  // DSP thread / close()
+  std::unique_ptr<hdz::Resampler> _hrs;
+  double _hrs_shift = 0;
+  uint64_t _hwatch = 0;  // bumped by every new HDZero watch (a new front end)
+  std::vector<int16_t> _hiq;
+  struct HBlock {
+    std::vector<std::complex<float>> y;  // 27 MS/s, the carrier at 0 Hz
+    uint64_t watch;
+    double shift;
+    double t_s;  // when its bank arrived
+  };
+  static constexpr size_t kHdzFeQueue = 256;  // ~50 ms of banks
+  std::thread _hfront;
+  std::mutex _hfqm;
+  std::condition_variable _hfqcv;
+  std::deque<HBlock> _hfq;
+  std::vector<std::vector<std::complex<float>>> _hfpool;
+  struct HBatch {
+    std::shared_ptr<hdz::FrontEnd> fe;
+    std::vector<hdz::EqIn> syms;
+    bool gap;  // batches before this one were dropped: the frame in progress is lost
+    double t_s;
+  };
+  static constexpr size_t kHdzEqQueue = 256;  // ~50 ms, about 5 symbols each
+  std::thread _heqz;
+  std::mutex _heqm;
+  std::condition_variable _heqcv;
+  std::deque<HBatch> _heq;
+  std::vector<std::vector<hdz::EqIn>> _hepool;
+  std::atomic<bool> _hquit{false};
+  std::atomic<uint64_t> _hfdropped{0}, _hedropped{0}, _hframes{0};
+  // status (under _m)
+  hdz::Status _hstat{};
+  float _hfps = 0;
+  double _hfload = 0, _heload = 0;
+  int64_t _hlast_frame_ms = -1;
+  hdz::Osd _hosd{};
+  // gain: the level of the samples kept in the receiver's clean range (upstream rules.h GainControl: every 100 ms,
+  // outside rms 85..260 towards 150, at most 6 dB up / 18 down, the stretch after a change skipped). The levels
+  // for lap timing are moved by the difference to the slot's gate gain, so the gate sees one steady scale.
+  double _hgain = 12;      // dB now (DSP thread; copy under _m for status)
+  double _hgain_ref = 30;  // the slot's gate gain (the scale of the levels)
+  double _hgain_max = 0;
+  double _hg_pow = 0;
+  int _hg_banks = 0;
+  bool _hg_skip = false;
+  double _hlevel_rms = 0;      // status
+  float _lv_comp_db = 0;       // added to the levels measure() publishes (DSP thread)
+  float _lv_comp_next = 0;
+  int _lv_comp_delay = 0;      // banks until _lv_comp_next applies (the stream takes ~6 banks to change the gain)
+  double _hgain_status = -1;   // under _m
 };
 
 int64_t now_ms();

@@ -196,8 +196,13 @@ void Receiver::stop() {
 
 void Receiver::set(const RxSettings &s) {
   std::lock_guard<std::mutex> l(_m);
+  // a change of the fixed gain alone: the real 8812BU stream follows it while it runs (wifi-sdr-0003 live gain)
+  RxSettings a = _set, b = s;
+  a.gain_db = b.gain_db = 0;
+  const bool gain_only = !s.agc && !_set.agc && a.freq == b.freq && a.centre == b.centre &&
+                         a.rate_sel == b.rate_sel && a.wide == b.wide && a.allow_gapped == b.allow_gapped;
   _set = s;
-  _restart = true;
+  if (!gain_only) _restart = true;
 }
 
 RxSettings Receiver::settings() const {

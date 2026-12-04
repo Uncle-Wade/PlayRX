@@ -30,8 +30,9 @@ public:
   // On / off, where to, frame rate, bitrate (kbit/s). A change reconnects every stream.
   void configure(bool on, const std::string &host, int first_port, int fps, int kbps, bool bars = false);
   void stop();
-  // From the decoder threads: slot n's newest picture (B, G, R, x), copied (never waits).
-  void frame(int slot, const uint8_t *bgrx, int w, int h);
+  // From the decoder threads: slot n's newest picture (B, G, R, x), copied (never waits). wide: from a 16:9 camera
+  // (squeezed into the 4:3 frame): a bars stream shows it filling the 16:9 frame.
+  void frame(int slot, const uint8_t *bgrx, int w, int h, bool wide = false);
   // Only slots with a pilot (and video) stream.
   void set_active(int slot, bool active);
   std::string url(int slot);       // where slot n's stream goes
