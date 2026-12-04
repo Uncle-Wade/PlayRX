@@ -694,7 +694,7 @@ views.obs = el => {
 
 const SETTINGS_SECTIONS = [
   ['receivers', 'Receivers', 'Bands, sample rate, Diversity, tuning', ''],
-  ['picture', 'Picture', 'Smooth lines, OSD edges, sparkle repair, comb filter', ''],
+  ['picture', 'Picture', 'Smooth lines, steady lines, sparkle repair, comb filter', ''],
   ['obs', 'Video out', 'FPV Trackside, cameras', ''],
   ['data', 'Network', 'Other devices', ''],
 ];
@@ -735,19 +735,12 @@ views.settings = (el, arg) => {
         place, usually without losing a picture, and a bank that would arrive too late is skipped instead of restarting the
         stream. Turn it off if an adapter seems worse with it. Takes effect at each adapter's next stream start.</div></div>
         <input type="checkbox" class="switch" data-s="usb3_recovery"></div>
-      <div class="setting"><div><div class="setting-t">Spread decoding over more cores <span class="pill pill-warn">New</span></div>
-        <div class="setting-d">For slower PCs (Intel N100 or Celeron, older laptops): each feed's work is shared across more of the
-        processor's cores, instead of one core doing most of it. Turn it on if the picture stutters or the log shows
-        <span class="mono">decode</span> near 100%. The same picture, a fraction of a millisecond later. On a fast PC it makes
-        no difference. Applies straight away.</div></div>
+      <div class="setting"><div><div class="setting-t">Spread decoding over more cores</div>
+        <div class="setting-d">For slower PCs (Intel N100 or Celeron, older laptops): each feed's finished pictures are built on a
+        core of their own, so the core decoding the signal goes straight on with the next lines. Turn it on if the picture
+        stutters or the log shows <span class="mono">decode</span> near 100%. The same picture. On a fast PC it makes no
+        difference. Applies straight away.</div></div>
         <input type="checkbox" class="switch" data-s="two_core"></div>
-      <div class="setting"><div><div class="setting-t">Faster decoding on newer processors (AVX2 / FMA)</div>
-        <div class="setting-d">Play RX carries its heaviest picture work twice: once for any PC, once using the AVX2 and FMA
-        instructions of most processors from the last ten years. The faster one runs only when the processor and Windows both
-        report they support it, so it is safe to leave on. Same picture, less work.
-        <b>${S.settings?.simd_ok ? 'This PC supports it.' : 'This PC does not support it: the normal version runs either way.'}</b>
-        Applies straight away.</div></div>
-        <input type="checkbox" class="switch" data-s="simd"></div>
       <div class="setting" id="usbcheck-row"><div style="flex:1"><div class="setting-t">USB check</div>
         <div class="setting-d">Watches every open adapter for 20 s and reports how much of its stream arrives, the USB controller
         it is plugged into, and whether the PC is on battery. Nothing is interrupted: it measures the adapters
@@ -769,31 +762,21 @@ views.settings = (el, arg) => {
         twice (stair-stepped edges, and a slight up-and-down shimmer). On: each line goes in its own place and the ones
         between are filled in along the edges. Smoother diagonals, a steady picture, no delay. Applies straight away.</div></div>
         <input type="checkbox" class="switch" data-s="smooth_lines"></div>
-      <div class="setting"><div><div class="setting-t">Tight line tracking</div>
-        <div class="setting-d">Once the picture's line timing has held steady for a moment, each line follows its
-        sync pulse only gently and only from a pulse right where it is due, so a noisy or breaking-up picture keeps straighter
-        edges with fewer jagged, torn lines. Back to the normal tracking at once whenever the picture is lost. No delay. Applies
-        straight away.</div></div>
-        <input type="checkbox" class="switch" data-s="tight_lines"></div>
-      <div class="setting"><div><div class="setting-t">Sticky lock</div>
-        <div class="setting-d">When the picture goes (behind a wall, out of range), keep its timing for up to
-        5 seconds instead of starting over: you see snow in place of a frozen or blank picture, and when the signal comes back
-        the picture is there straight away, already in place. After 5 seconds with no picture it searches again as usual.
-        Applies straight away.</div></div>
-        <input type="checkbox" class="switch" data-s="sticky_lock"></div>
-      <div class="setting"><div><div class="setting-t">Clean OSD edges</div>
-        <div class="setting-d">An adaptive comb filter (NTSC, with the comb filter on): sharp black / white edges, like OSD text,
-        no longer show rainbow fringes or a faint halo. Where the line above is clearly different the picture falls back to
-        the simpler filter there, and the colour is separated line against line. Adds no delay. Applies straight away.</div></div>
-        <input type="checkbox" class="switch" data-s="acomb"></div>
+      <div class="setting"><div><div class="setting-t">Steady lines <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">Straighter vertical edges and less shimmer, most of all in a noisy picture. Each line's sync pulse is
+        placed between samples, and once the picture's line timing has held steady the lines follow their pulses gently
+        (a second-order loop that steps its bandwidth down), so the noise on any one pulse hardly moves its line. A real jump
+        in the timing is followed at once. No delay. Applies straight away.</div></div>
+        <input type="checkbox" class="switch" data-s="steady_lines"></div>
       <div class="setting"><div><div class="setting-t">Sparkle repair</div>
         <div class="setting-d">For a weak picture on a single antenna: the white and black sparkles (where the signal slips for an instant)
         are patched over from the picture either side, and a badly broken line is redrawn from the lines above and below it.
         Little to gain with Diversity on or a strong signal: leave it off there. Adds no delay. Applies straight away.</div></div>
         <input type="checkbox" class="switch" data-s="repair"></div>
-      <div class="setting"><div><div class="setting-t">Comb filter (NTSC)</div>
-        <div class="setting-d">Separates colour from brightness using the line before: no echo rings after edges. Off: the classic
-        notch filter. Applies to every receiver straight away.</div></div>
+      <div class="setting"><div><div class="setting-t">Comb filter</div>
+        <div class="setting-d">Separates colour from brightness by comparing each line with the lines above and below it (NTSC and
+        PAL): fine detail stays sharp, with no rainbow fringes or echo rings on OSD text and edges. Off: the classic notch
+        filter. Applies to every receiver straight away.</div></div>
         <input type="checkbox" class="switch" data-s="comb"></div>
     </div></div>
     <div class="card" data-sec="obs" id="ts-card"><div class="card-h"><h3>FPV Trackside</h3><div class="spacer"></div><span class="pill" id="ts-pill"></span></div>

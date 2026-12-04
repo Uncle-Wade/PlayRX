@@ -1,0 +1,199 @@
+diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
+index 46cf7f2..1e550c7 100644
+--- a/native/dsp/video.cpp
++++ b/native/dsp/video.cpp
+@@ -38,7 +38,7 @@ namespace kp {
+ 
+ // ---- Play RX: the switches for every decoder in the process (video.h) ----
+ namespace {
+-std::atomic<bool> g_repair{false}, g_smooth{false};
++std::atomic<bool> g_repair{false}, g_smooth{false}, g_steady{false};
+ std::atomic<void (*)(const char *)> g_thread_hook{nullptr};
+ thread_local const char *t_tag = nullptr;
+ }  // namespace
+@@ -46,6 +46,8 @@ void set_repair(bool on) { g_repair = on; }
+ bool repair_on() { return g_repair.load(std::memory_order_relaxed); }
+ void set_smooth_lines(bool on) { g_smooth = on; }
+ bool smooth_lines_on() { return g_smooth.load(std::memory_order_relaxed); }
++void set_steady_lines(bool on) { g_steady = on; }
++bool steady_lines_on() { return g_steady.load(std::memory_order_relaxed); }
+ void set_thread_hook(void (*hook)(const char *what)) { g_thread_hook = hook; }
+ void set_thread_tag(const char *tag) { t_tag = tag; }
+ const char *thread_tag() { return t_tag; }
+@@ -113,6 +115,8 @@ public:
+     s.dn_still = dn_still;
+     s.wide = wide_state.load(std::memory_order_relaxed);
+     s.vgaps = vgaps;
++    s.line_gear = loop_gear;
++    s.line_jitter_ns = static_cast<float>(std::sqrt(loop_var) / fs * 1e9);
+     if (!acquiring && line_start >= 0) {
+       s.grid = line_start;
+       s.field = cur_field;
+@@ -282,6 +286,11 @@ private:
+   std::condition_variable fcv;
+   FrameJob fjob;
+   bool fjob_have = false, f_quit = false;
++  // Steady lines (set_steady_lines): the line loop's gear (0 wide .. 2 narrow), the steered lines in a row that kept
++  // close to their prediction, whether the last one did not, and the scatter of the hsyncs about the loop
++  int loop_gear = 0, loop_run = 0;
++  bool loop_big = false;
++  double loop_var = 0;
+   // fpvDROID: re-phase instead of re-acquire. After a jump in the signal (stream restart, a dropped bank)
+   // the hsyncs keep coming, one line apart, but outside the PLL's window. A run of them on a steady grid
+   // while the PLL freewheels moves the line grid onto them within a few lines.
+@@ -489,6 +498,7 @@ private:
+   }
+ 
+   void restart_acquisition() {
++    loop_reset();
+     acquiring = true;
+     acq_n = 0;
+     lines = lines_locked = 0;
+@@ -815,6 +825,7 @@ private:
+     if (v.levels) levels.set(v.levels->tip, v.levels->blank);
+     if (v.rephased) {  // the signal had moved, and the grid is on it again
+       rephases++;
++      loop_reset();
+       stream_epoch++;
+       rhythm.doubt();
+       vert.reset();
+@@ -1192,6 +1203,7 @@ private:
+   void take_gap() {
+     if (!gap_pending.exchange(false, std::memory_order_relaxed)) return;
+     vgaps++;
++    loop_reset();
+     if (acquiring || faint()) return;
+     cur_field = -1;
+     field_strips = false;
+@@ -1204,6 +1216,60 @@ private:
+     bad_from = -1;
+   }
+ 
++  // ---- Steady lines (set_steady_lines): the line timing as a gear-shifted second-order loop ----
++  // The line PLL steers each line's start a share kp of the way to its hsync and the line period by ki of the error
++  // (phase and frequency: a type-2 loop, which follows a transmitter whose line rate is off without a standing
++  // error). The decoder's own gains, 0.6 and 0.003, are a wide loop: it follows a jump within two lines, and passes
++  // 60 % of each hsync's own scatter (noise on the edge, the sampling's 50 ns steps) into the picture. Steady
++  // lines keep those gains as the wide gear, and once kRunMid / kRunNarrow lines in a row have found their hsync
++  // close to where it was due, shift to a middle gear and then a narrow one (kp 0.2, ki 0.01: critically damped,
++  // a noise bandwidth of ~0.07 of the line rate against ~0.2), with each hsync's edge placed between samples. A
++  // pulse far from where it was due (kBigUs, or four times the scatter) moves the line by no more than that while
++  // alone (a pulse of noise next to the hsync); a second in a row is the line timing moving: back to the wide gear
++  // at once. So are a re-phase, a re-acquisition, a gap, a run of lines without their hsync and the hold.
++  static constexpr int kRunMid = 24, kRunNarrow = 96, kMissWide = 12;
++  static constexpr double kBigUs = 0.25;
++  void loop_reset() {
++    loop_gear = 0;
++    loop_run = 0;
++    loop_big = false;
++  }
++  // Where an hsync that crossed the threshold at sample `edge` crossed it, between samples (the sync path's samples
++  // either side, in its ring), plus half a sample: on average where the crossing is counted whole.
++  double sub_edge(double edge) const {
++    if (!o.hold) return edge;
++    const int64_t i = static_cast<int64_t>(edge);
++    const SyncSamples sm = sync_now();
++    if (!sm.kept(i - 1) || i >= static_cast<int64_t>(n)) return edge;
++    const float a = levels.sign * sm[i - 1], b = levels.sign * sm[i], t = levels.thr;
++    if (!(a >= t && b < t)) return edge;
++    return static_cast<double>(i) - 0.5 + static_cast<double>((a - t) / (a - b));
++  }
++  // A line's hsync found at `at`, due at pred: where the next line begins (and the line period steered).
++  double steady_step(double at, double pred) {
++    const double e = at - pred, us = 1e-6 * fs;
++    if (miss_run > kMissWide) loop_reset();
++    const double lim = std::max(kBigUs * us, 4 * std::sqrt(loop_var));
++    double eu = e;
++    if (std::fabs(e) > lim) {
++      if (loop_big) loop_reset();                      // the second in a row: the timing has moved
++      else if (loop_gear > 0) eu = std::clamp(e, -lim, lim);  // alone: no more than that
++      loop_big = true;
++    } else {
++      loop_big = false;
++      loop_var += (e * e - loop_var) * (1.0 / 64);
++      if (++loop_run >= kRunNarrow) loop_gear = 2;
++      else if (loop_run >= kRunMid) loop_gear = std::max(loop_gear, 1);
++    }
++    // (wide: the decoder's own gains; narrow: critically damped. Benched on a bar test signal through the whole
++    // front end: with the hsyncs' edges between samples and these gears an edge down the picture scatters 0.006 px
++    // where it scattered 0.14 clean, 0.15 against 0.22 at 10 dB CNR, 0.31 against 0.36 at 6 dB. A camera whose line
++    // timing jittered 20 ns from line to line would have done better in the wide gear: none measured does.)
++    static constexpr double kKp[3] = {0.6, 0.35, 0.2}, kKi[3] = {0.003, 0.006, 0.01};
++    T += kKi[loop_gear] * eu;
++    return pred + kKp[loop_gear] * eu;
++  }
++
+   // Is a pulse that begins at edge the third or later of a run of strays a line apart?
+   bool in_a_run(double edge) const {
+     return stray_run >= 2 && last_stray >= 0 && std::fabs(edge - last_stray - T) < 0.03 * T;
+@@ -1247,8 +1313,14 @@ private:
+         // hs_len follows the pulses a sixteenth of a sample at a time, whatever their length: one that something
+         // ran into does not move it
+         hs_len = hs_len > 0 ? hs_len + std::clamp(len - hs_len, -1.0, 1.0) * (1.0 / 16) : len;
+-        ns = 0.6 * at + 0.4 * pred;
+-        T = 0.995 * T + 0.005 * (ns - line_start);
++        if (steady_lines_on()) {  // Play RX steady lines: the gear-shifted loop, the edge between samples
++          ns = steady_step(at == edge ? sub_edge(edge) : at, pred);
++        } else {
++          ns = 0.6 * at + 0.4 * pred;
++          T = 0.995 * T + 0.005 * (ns - line_start);
++        }
++      } else {
++        loop_reset();  // (held: the fold steers; when the lines find their own hsyncs again, from the wide gear)
+       }
+       miss_run = 0;
+       stray_run = 0;
+@@ -1261,6 +1333,7 @@ private:
+     last_stray = edge;
+     if (stray_run >= 6 && miss_run >= 4) {
+       rephases++;
++      loop_reset();
+       stream_epoch++;
+       if (faint()) rhythm.doubt();
+       else rhythm.forget();
+diff --git a/native/dsp/video.h b/native/dsp/video.h
+index 2e7b0f3..9b78795 100644
+--- a/native/dsp/video.h
++++ b/native/dsp/video.h
+@@ -89,6 +89,8 @@ struct DecoderStats {
+   float dn_still = 0;                     // ... and the fraction of the last field it blended (0..1)
+   int wide = -1;                          // the camera's widescreen signal (PAL WSS / NTSC ID-1): -1 none, 0 4:3, 1 16:9
+   uint64_t vgaps = 0;                     // times FrontEnd::gap() dropped a half-drawn field
++  int line_gear = 0;                      // steady lines (set_steady_lines): the line loop's gear, 0 wide .. 2 narrow
++  float line_jitter_ns = 0;               // ... and the hsyncs' scatter about it (rms, ns)
+ };
+ 
+ struct DecoderOpts {
+@@ -188,6 +190,12 @@ bool repair_on();
+ // Smooth lines (PictureOpts::smooth_lines) for every decoder, on top of each FrontEnd's own switch.
+ void set_smooth_lines(bool on);
+ bool smooth_lines_on();
++// Steady lines: the line timing as a second-order loop (phase and frequency) whose bandwidth is shifted down once
++// the lines have held steady (a wide gear, as the decoder always tracked, then a middle one, then a narrow one),
++// and straight back to the wide gear at a real jump. Each hsync's own noise then moves its line far less: straighter
++// vertical edges, less shimmer in a noisy picture. No delay.
++void set_steady_lines(bool on);
++bool steady_lines_on();
+ // Called at the start of each thread a decoder starts ("pictures": the async frames thread): e.g. to raise its
+ // priority like the caller's and to name it.
+ void set_thread_hook(void (*hook)(const char *what));
+diff --git a/native/tools/kp_replay.cpp b/native/tools/kp_replay.cpp
+index 0fe4cd8..a00439a 100644
+--- a/native/tools/kp_replay.cpp
++++ b/native/tools/kp_replay.cpp
+@@ -5,6 +5,7 @@
+ //       [--no-levels] [--no-flywheel] [--no-hold] [--no-coast] [--no-filter]
+ //       the last five: what the decoder does to keep a weak signal's picture, each off to see the others by
+ //       themselves (DecoderOpts)
++//   kp_replay REC.cs16 --steady: Play RX's steady lines (set_steady_lines)
+ //   kp_replay REC.cs16 --b REC-b.cs16 [--only-b] [--select] [--skew N]
+ //       the second antenna's recording beside it (kepyur's own two-antenna recordings): both are combined
+ //       (dsp/combine.h) and decoded. --only-b: antenna B alone, to compare. --select: the cleaner antenna alone
+@@ -59,6 +60,7 @@ int main(int argc, char **argv) {
+     else if (k == "--no-hold") o.hold = false;
+     else if (k == "--no-coast") o.coast = false;
+     else if (k == "--no-filter") o.channel_filter = false;
++    else if (k == "--steady") set_steady_lines(true);  // Play RX steady lines (video.h)
+     else if (k == "--b") file_b = v();
+     else if (k == "--only-b") only_b = true;
+     else if (k == "--select") select = true;

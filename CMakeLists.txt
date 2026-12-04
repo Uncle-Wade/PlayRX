@@ -64,8 +64,8 @@ endif()
 
 # kepyur's native code (with patches/ applied): the video decoder + scanner DSP (kepyur_dsp) and wifi-sdr +
 # devourer + libusb (wsdrcore)
-# Windows: the decoder's AVX2 loops (kepyur-0015, picked at run time) can spill 32-byte vectors to the stack, which
-# MinGW's GCC doesn't keep 32-byte aligned (GCC bug 54412); the assembler (binutils 2.38+) makes those moves safe.
+# Windows: any AVX code (vectorised loops) can spill 32-byte vectors to the stack, which MinGW's GCC doesn't keep
+# 32-byte aligned (GCC bug 54412); the assembler (binutils 2.38+) makes those moves safe.
 if(WIN32)
   include(CheckCXXCompilerFlag)
   check_cxx_compiler_flag("-Wa,-muse-unaligned-vector-move" ARX_UNALIGNED_VMOVE)

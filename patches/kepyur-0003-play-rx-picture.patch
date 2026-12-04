@@ -1,0 +1,969 @@
+diff --git a/native/dsp/channel_filter.cpp b/native/dsp/channel_filter.cpp
+index 1cf5620..fb4a0ca 100644
+--- a/native/dsp/channel_filter.cpp
++++ b/native/dsp/channel_filter.cpp
+@@ -47,7 +47,7 @@ void ChannelFilter::steer(const Sync &s, double seconds) {
+   // was clean (NoisyLatch; noisy: the filter is in).
+   const bool noisy = _noise.update(s.snr, static_cast<float>(std::min(1.0, seconds / kJudgeS)),
+                                    static_cast<float>(std::min(1.0, seconds / kLeaveS)));
+-  if (!noisy && !_always_in) {
++  if (!noisy && !_always_in && !_forced) {
+     if (width > 0) {
+       want.width = 0;
+       _want.store(want, std::memory_order_relaxed);
+diff --git a/native/dsp/channel_filter.h b/native/dsp/channel_filter.h
+index 682c220..c5d6d25 100644
+--- a/native/dsp/channel_filter.h
++++ b/native/dsp/channel_filter.h
+@@ -74,6 +74,8 @@ public:
+   // on another thread may still have samples from before it in hand: as many as wait between the two.)
+   Shape in_use() const { return _used.load(std::memory_order_relaxed); }
+   uint64_t changes() const { return _changes.load(std::memory_order_relaxed); }  // times it came in, went out or was retuned
++  // Play RX (its HD picture): in whatever the sync's noise, as with always_in, from now on (decode()'s side)
++  void force_in(bool on) { _forced = on; }
+ 
+ private:
+   static constexpr float kOn = 24, kOff = 36, kDepths = 6, kMinMhz = 7, kMaxMhz = 13;
+@@ -87,6 +89,7 @@ private:
+ 
+   double _fs;
+   bool _always_in;
++  bool _forced = false;  // force_in()
+   // What steer() wants and retune() takes, and what retune() took: each one value, stored and read whole.
+   std::atomic<Shape> _want{}, _used{};
+   std::atomic<uint64_t> _changes{0};
+diff --git a/native/dsp/demod.cpp b/native/dsp/demod.cpp
+index a60e9ab..93782ac 100644
+--- a/native/dsp/demod.cpp
++++ b/native/dsp/demod.cpp
+@@ -46,8 +46,16 @@ inline float atan2_bf(float y, float x) {
+ }
+ }  // namespace
+ 
+-void FrontEnd::demod(const cf *xs, size_t n, std::vector<float> &out) {
++void FrontEnd::demod(const cf *xs, size_t n, std::vector<float> &out) { demod(xs, n, out, nullptr); }
++
++void FrontEnd::demod(const cf *xs, size_t n, std::vector<float> &out, std::vector<uint8_t> *bad) {
++  static thread_local bool flushed = false;
++  if (!flushed) flush_denormals(), flushed = true;
+   out.clear();
++  // Play RX sparkle repair: each output sample's envelope, as the discriminator gets it (behind the channel filter)
++  const bool rep = bad && repair_on();
++  _env.clear();
++  if (bad) bad->clear();
+   // the channel filter as decode() last wanted it: its middle goes to 0 (the mixer), and comes back onto the
+   // discriminator's output below
+   if (_chan && _chan->retune()) tune(_shift + _chan->centre() * 1e6);
+@@ -146,10 +154,48 @@ void FrontEnd::demod(const cf *xs, size_t n, std::vector<float> &out) {
+       _prev = cf(yr[ny - 1], yi[ny - 1]);
+       if (centre != 0)
+         for (int j = 0; j < ny; j++) d[j] += centre;
++      if (rep)
++        for (int j = 0; j < ny; j++) _env.push_back(yr[j] * yr[j] + yi[j] * yi[j]);
+     }
+     xs += m;
+     n -= m;
+   }
++  // Play RX sparkle repair: a click is where the envelope drops under kDip of its recent level (~2 ms) AND the phase
++  // slips about a whole turn across that dip (the discriminator's area over it, against the level either side).
++  // Indoors, wall echoes put dips in the envelope at certain brightness levels with no slip: those are picture, not
++  // clicks, and are left alone.
++  if (rep && !_env.empty()) {
++    constexpr float kDip = 0.12f;  // -9 dB
++    constexpr size_t kWiden = 2;
++    constexpr double kSlip = 0.7;  // turns
++    double mean = 0;
++    for (float e : _env) mean += e;
++    mean /= static_cast<double>(_env.size());
++    _pref = _pref <= 0 ? static_cast<float>(mean) : _pref + 0.1f * (static_cast<float>(mean) - _pref);
++    const float thr = kDip * _pref;
++    const size_t N = std::min(_env.size(), out.size());
++    const double turns = 1e6 / _fs_out;  // MHz x one sample -> turns
++    bad->assign(out.size(), 0);
++    for (size_t i = 0; i < N;) {
++      if (_env[i] >= thr) {
++        i++;
++        continue;
++      }
++      size_t j = i;
++      while (j < N && _env[j] < thr) j++;
++      const size_t a = i >= kWiden ? i - kWiden : 0, b = std::min(N, j + kWiden);
++      bool click = true;  // at the very edge of this call it can't be told: treat it as one
++      if (a >= 3 && b + 3 <= N) {
++        const float base = (out[a - 1] + out[a - 2] + out[a - 3] + out[b] + out[b + 1] + out[b + 2]) / 6.f;
++        double area = 0;
++        for (size_t q = a; q < b; q++) area += out[q] - base;
++        click = std::fabs(area * turns) > kSlip;
++      }
++      if (click)
++        for (size_t q = a; q < b; q++) (*bad)[q] = 1;
++      i = j;
++    }
++  }
+ }
+ 
+ }  // namespace kp
+diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
+index ad76016..46cf7f2 100644
+--- a/native/dsp/video.cpp
++++ b/native/dsp/video.cpp
+@@ -5,9 +5,17 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cmath>
++#include <condition_variable>
+ #include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
+ #include <optional>
++#include <thread>
+ #include <utility>
++#if defined(__SSE__) || defined(__x86_64__) || defined(_M_X64)
++#include <xmmintrin.h>
++#endif
+ 
+ #include "acquire.h"
+ #include "biquad.h"
+@@ -28,6 +36,28 @@
+ 
+ namespace kp {
+ 
++// ---- Play RX: the switches for every decoder in the process (video.h) ----
++namespace {
++std::atomic<bool> g_repair{false}, g_smooth{false};
++std::atomic<void (*)(const char *)> g_thread_hook{nullptr};
++thread_local const char *t_tag = nullptr;
++}  // namespace
++void set_repair(bool on) { g_repair = on; }
++bool repair_on() { return g_repair.load(std::memory_order_relaxed); }
++void set_smooth_lines(bool on) { g_smooth = on; }
++bool smooth_lines_on() { return g_smooth.load(std::memory_order_relaxed); }
++void set_thread_hook(void (*hook)(const char *what)) { g_thread_hook = hook; }
++void set_thread_tag(const char *tag) { t_tag = tag; }
++const char *thread_tag() { return t_tag; }
++void run_thread_hook(const char *what) {
++  if (auto h = g_thread_hook.load()) h(what);
++}
++void flush_denormals() {
++#if defined(__SSE__) || defined(__x86_64__) || defined(_M_X64)
++  _mm_setcsr(_mm_getcsr() | 0x8040);  // flush to zero, denormals are zero
++#endif
++}
++
+ // ---- the decoder: discriminator output (MHz) in, frames out ---------------------------------------------
+ // It finds the sync pulses (a line PLL that freewheels and re-phases, the field starts by the broad pulses' run),
+ // which is its own; for the rest it runs the modules: acquisition (acquire.h); the levels the pulses are found by
+@@ -46,9 +76,11 @@ public:
+         comb(picture.load(std::memory_order_relaxed).comb), burst(o.hold), filt(fs, o.colour),
+         hold(fs, o.coast ? o.coast_s : 0) {
+     acq.resize(static_cast<size_t>(fs * 0.06));  // 60 ms
++    bad_ring.assign(SampleRings::kSize, 0);
+     set_std(o.std_force == 2 ? kPal : kNtsc);
+     refresh_switches();
+   }
++  ~Decoder() { stop_frames(); }
+ 
+   DecoderStats stats() const {
+     DecoderStats s;
+@@ -75,6 +107,12 @@ public:
+     s.holds = hold.holds();
+     s.sync_snr = sync_snr();
+     s.depth_ref = depth_ref;
++    s.clicks_repaired = clicks_repaired.load(std::memory_order_relaxed);
++    s.lines_kept = lines_kept;
++    s.dn_noise = dn_noise;
++    s.dn_still = dn_still;
++    s.wide = wide_state.load(std::memory_order_relaxed);
++    s.vgaps = vgaps;
+     if (!acquiring && line_start >= 0) {
+       s.grid = line_start;
+       s.field = cur_field;
+@@ -99,7 +137,17 @@ public:
+   // (fpvDROID ran the luma and colour paths behind the tracking instead, in runs between its events, and the sync
+   // path's filter in a loop of its own; kepyur: one pass ahead of it, as its decoder had before.)
+   // t_end: when the block's last sample was taken (steady clock, s; 0: not known), for the frames' LineTimes.
+-  void push_block(const float *d, size_t cnt, double t_end) {
++  void push_block(const float *d, size_t cnt, double t_end, const uint8_t *bad = nullptr) {
++    take_gap();
++    // Play RX sparkle repair: the front end's marks, kept beside the rings (by absolute sample index) for the lines
++    // that are drawn from them (render_line: how badly each line was hit)
++    if (bad) {
++      for (size_t k = 0; k < cnt; k++) bad_ring[(n + k) & SampleRings::mask] = bad[k];
++      bad_left = SampleRings::kSize;  // (marks in the ring: cleared again as the ring comes round without them)
++    } else if (bad_left > 0) {
++      for (size_t k = 0; k < cnt; k++) bad_ring[(n + k) & SampleRings::mask] = 0;
++      bad_left -= std::min(bad_left, cnt);
++    }
+     blk_end = n + cnt;
+     blk_t = t_end;
+     float mb[kPiece], lp[kPiece + 2];  // the sync path after its median and before it, the last two in front
+@@ -185,6 +233,55 @@ private:
+   int part_y = 0;             // the frame's lines [0, part_y) are in and out already
+   std::vector<double> row_t;  // when the samples each of the field's rows was drawn from were taken (LineTimes)
+   uint64_t frames_out = 0, fields_seen = 0;
++
++  // ---- Play RX (github.com/scerstt/PlayRX): what it adds to the picture ----
++  // Sparkle repair: the front end's click marks by absolute sample index (push_block; 1: patched over, 2: a run too
++  // long to patch), how badly each row of the field in hand was hit, and the mending of badly hit rows
++  std::vector<uint8_t> bad_ring;
++  size_t bad_left = 0;
++  std::vector<uint8_t> row_hit;
++  int64_t bad_from = -1;  // the first of the badly hit rows waiting for a good row below
++  uint64_t lines_kept = 0;
++ public:
++  std::atomic<uint64_t> clicks_repaired{0};  // (counted by the front end, which patches them)
++ private:
++  // Denoise (PictureOpts::denoise): the row as it was shown last field, and the noise estimate
++  std::vector<uint32_t> dn_prev;
++  bool dn_row = false;  // dn_prev holds the row about to be drawn
++  uint32_t dn_hist[256] = {}, dn_chist[256] = {};
++  uint64_t dn_px = 0, dn_blend = 0;
++  float dn_noise = 3.f, dn_cnoise = 8.f, dn_still = 0;
++  // Edge colour (PictureOpts::edge_colour): the row's brightness (0 black .. 1 white) and the row above it
++  std::vector<float> ec_y, ec_up;
++  // Still weave (PictureOpts::still_weave): each field's brightness a frame ago and its motion since
++  std::vector<uint8_t> sw_prevA, sw_prevB, sw_motA, sw_motB, sw_y;
++  uint64_t sw_seen[2] = {~0ull, ~0ull};  // fields_seen when each field (A, B) last ended: weave only with the one just before
++  // Widescreen signal (vbi_line): the shape the camera says it sends
++  std::atomic<int> wide_state{-1};  // -1 none heard, 0 4:3, 1 16:9 (squeezed into the 4:3 picture)
++  int vbi_cand = -1, vbi_run = 0;
++  uint64_t vbi_done = ~0ull, vbi_heard = 0;
++  // Gap (FrontEnd::gap)
++ public:
++  std::atomic<bool> gap_pending{false};
++ private:
++  uint64_t vgaps = 0;
++  // Async frames (FrontEnd::set_async_frames): the frame thread and the picture waiting for it
++ public:
++  bool async_frames = false;  // (decoding thread)
++  LineSink line_sink;         // FrontEnd::set_lines
++ private:
++  struct FrameJob {
++    std::vector<uint8_t> f, g, mf, mg;  // the field; for still weave the other field and both motion maps
++    bool upper = false, smooth = false, weave = false;
++    int W = 0, A = 0;
++    const VideoStd *std = nullptr;
++    LineTimes times;
++  };
++  std::thread fw;
++  std::mutex fm;
++  std::condition_variable fcv;
++  FrameJob fjob;
++  bool fjob_have = false, f_quit = false;
+   // fpvDROID: re-phase instead of re-acquire. After a jump in the signal (stream restart, a dropped bank)
+   // the hsyncs keep coming, one line apart, but outside the PLL's window. A run of them on a steady grid
+   // while the PLL freewheels moves the line grid onto them within a few lines.
+@@ -339,6 +436,7 @@ private:
+     fieldB = fieldA;
+     frame.assign(static_cast<size_t>(o.width) * s.window.frame_lines() * 4, 0);
+     row_t.assign(s.window.lines, 0);
++    row_hit.assign(s.window.lines, 0);
+     part_y = 0;
+     filt.set_std(s);
+     sep.set_std(s);
+@@ -350,7 +448,10 @@ private:
+ 
+   // The picture switches as they now stand, for the line that begins. (But the comb filter: the rings hold another
+   // kind of sample with it, and are filled ahead of the lines.)
+-  void refresh_switches() { pic = picture.load(std::memory_order_relaxed); }
++  void refresh_switches() {
++    pic = picture.load(std::memory_order_relaxed);
++    if (smooth_lines_on()) pic.smooth_lines = true;  // Play RX: smooth lines for every decoder (set_smooth_lines)
++  }
+ 
+   void count_line(bool locked) {
+     lines++;
+@@ -479,6 +580,12 @@ private:
+     l.field = cur_field;
+     l.own = own;
+     const bool picture = in_picture(l.k);
++    // Play RX widescreen signal: the few lines around the one it is sent on, once a field
++    {
++      const int64_t rel = line_idx - field_line0, at = std_ == &kPal ? 22 : 18;
++      if (locked && !own && rel >= at - 4 && rel <= at + 1 && vbi_done != fields_seen) vbi_line(ls);
++    }
++    if (picture) row_hit[static_cast<size_t>(l.k)] = repair_on() && line_hit(ls);
+     if (picture && locked && !own && !hold.holding()) levels.measure(R, ls);
+     if (comb) comb_line(l, picture, locked);
+     else if (picture) notch_line(l, locked);
+@@ -488,6 +595,7 @@ private:
+   void notch_line(LineInfo &l, bool locked) {
+     l.colour = colour(filt.burst(R, l.ls), locked);
+     const LevelPair lv = drawn_against(l);
++    before_draw(l.k);
+     drawer.draw(field_row(l.k), R, l, DrawParams{levels.sign, lv.tip, lv.blank, filt.cdel()});
+     row_drawn(l.k);
+   }
+@@ -501,7 +609,9 @@ private:
+     if (picture) sep.refer(colour(sep.take(R, l.ls, at, levels.sign, drawn_against(l)), locked));
+     else sep.pass(at);
+     const int64_t above = l.k - sep.lag();
+-    if (in_picture(above) && sep.draw(field_row(above))) row_drawn(above);
++    if (!in_picture(above)) return;
++    before_draw(above);
++    if (sep.draw(field_row(above))) row_drawn(above);
+   }
+ 
+   // What the burst lock makes of a line's burst (b; none: it was not there to measure): whether the line is in
+@@ -531,6 +641,15 @@ private:
+   void row_drawn(int64_t k) {
+     // the newest sample it was drawn from is the newest taken: that far before the end of the block in hand
+     row_t[k] = blk_t > 0 ? blk_t - static_cast<double>(blk_end - n) / fs : 0;
++    // Play RX: the row's picture work (PictureOpts::edge_colour, denoise; sparkle repair's mending), then the row to
++    // the line sink (FrontEnd::set_lines)
++    uint32_t *row = field_row(k);
++    if (pic.edge_colour) edge_colour_row(row, k);
++    else ec_up_k = -2;
++    if (pic.denoise && dn_row) denoise_row(row);
++    dn_row = false;
++    if (repair_on()) mend_rows(k);
++    if (line_sink) emit_line(k);
+     if (!field_strips) return;
+     const int y1 = static_cast<int>(pic.smooth_lines && cur_field == 1 ? 2 * k + 1 : 2 * k + 2);
+     if (y1 - part_y >= 2 * kStripRows) put_part(y1);
+@@ -543,9 +662,25 @@ private:
+     y1 = std::min(y1, std_->window.frame_lines());
+     if (y1 <= part_y) return;
+     const bool upper = cur_field == 1;
+-    const uint8_t *f = (upper ? fieldB : fieldA).data();
++    const std::vector<uint8_t> &fv = upper ? fieldB : fieldA, &gv = upper ? fieldA : fieldB;
++    const uint8_t *f = fv.data();
++    // Play RX still weave (PictureOpts::still_weave): a whole field with smooth lines, the other field the one just
++    // before it, and both their motion maps (field_motion, at each field's end)
++    const bool whole = part_y == 0 && y1 == std_->window.frame_lines();
++    const std::vector<uint8_t> &mf = upper ? sw_motB : sw_motA, &mg = upper ? sw_motA : sw_motB;
++    const size_t px = static_cast<size_t>(W) * A;
++    const bool weave = whole && pic.smooth_lines && pic.still_weave && mf.size() == px && mg.size() == px &&
++                       sw_seen[upper ? 0 : 1] + 1 == sw_seen[upper ? 1 : 0];
++    // Play RX async frames: a whole field's frame built and handed out on the frame thread
++    if (whole && async_frames && sink) {
++      deliver_async(fv, gv, mf, mg, upper, weave, times_of(0, y1));
++      part_y = y1;
++      frames_out++;
++      return;
++    }
+     if (pic.smooth_lines) deint.smooth(f, upper, W, A, frame.data(), part_y, y1);
+     else double_lines(f, W, A, frame.data(), part_y, y1);
++    if (weave) still_weave(frame.data(), gv.data(), mf.data(), mg.data(), upper, W, A);
+     const int y0 = part_y;
+     part_y = y1;
+     emit_frame(y0, y1, times_of(y0, y1));
+@@ -565,6 +700,9 @@ private:
+     field_strips = o.fields && pic.strips;
+     part_y = 0;
+     std::fill(row_t.begin(), row_t.end(), 0);
++    std::fill(row_hit.begin(), row_hit.end(), 0);
++    bad_from = -1;
++    ec_up_k = -2;
+   }
+ 
+   // The field being drawn has ended (DecoderOpts::fields): what is not out yet of its frame goes out. All of it, or
+@@ -689,6 +827,10 @@ private:
+     // smooth lines: A is the lower field, B the upper one (B's line k is drawn above A's line k)
+     if (cur_field == 0) haveA = true;
+     if (cur_field == 1) haveB = true;
++    if (cur_field >= 0) {  // Play RX: the field that ends, for denoise and still weave
++      if (pic.denoise) denoise_field_end();
++      if (pic.still_weave) field_motion(cur_field);
++    }
+     if (o.fields && cur_field >= 0) field_done();
+     if (!o.fields && haveA && haveB) {
+       emit(fieldA, fieldB);
+@@ -697,10 +839,371 @@ private:
+     cur_field = s.kind;
+     field_line0 = s.line;
+     fields_seen++;
++    if (fields_seen - vbi_heard > 150) wide_state.store(-1, std::memory_order_relaxed), vbi_run = 0;  // ~3 s unheard
+     if (s.kind == 0) haveB = false;  // a frame is A then B
+     begin_field();
+   }
+ 
++  // ---- Play RX (github.com/scerstt/PlayRX, GPL-2.0): its picture work on this decoder ----
++
++  // Sparkle repair: how badly the line that starts at ls was hit (its picture's samples as the front end marked
++  // them): a run too long to patch (2), or more than 8 % of it patched over. Such a row is mended (mend_rows).
++  bool line_hit(double ls) const {
++    const double us = 1e-6 * fs;
++    const int64_t i0 = static_cast<int64_t>(ls + std_->window.start_us * us);
++    const int64_t i1 = static_cast<int64_t>(ls + (std_->window.start_us + std_->window.width_us) * us);
++    if (!R.has(i0, i1)) return false;
++    int64_t lost = 0;
++    for (int64_t i = i0; i < i1; i++) {
++      const uint8_t b = bad_ring[static_cast<size_t>(i) & SampleRings::mask];
++      if (b == 2) return true;
++      lost += b;
++    }
++    return static_cast<double>(lost) > 0.08 * static_cast<double>(i1 - i0);
++  }
++
++  // Sparkle repair: up to 3 badly hit rows in a row are redrawn from the good rows above and below them in the same
++  // field (blended by distance), once the row below has come in. Nothing older is used, so nothing tears in motion;
++  // a longer run is left as it is. The rows mended go to the line sink again.
++  void mend_rows(int64_t k) {
++    if (row_hit[static_cast<size_t>(k)]) {
++      if (bad_from < 0) bad_from = k;
++      return;
++    }
++    if (bad_from >= 1 && k - bad_from <= 3) {
++      uint8_t *buf = (cur_field == 0 ? fieldA : fieldB).data();
++      const size_t rowb = static_cast<size_t>(o.width) * 4;
++      const uint8_t *top = buf + static_cast<size_t>(bad_from - 1) * rowb, *bot = buf + static_cast<size_t>(k) * rowb;
++      const int span = static_cast<int>(k - (bad_from - 1));
++      for (int64_t r = bad_from; r < k; r++) {
++        const int wb = static_cast<int>(r - (bad_from - 1)), wt = span - wb;
++        uint8_t *dst = buf + static_cast<size_t>(r) * rowb;
++        for (size_t x = 0; x < rowb; x++) dst[x] = static_cast<uint8_t>((top[x] * wt + bot[x] * wb + span / 2) / span);
++        lines_kept++;
++        if (line_sink) emit_line(r);
++      }
++    }
++    bad_from = -1;
++  }
++
++  // Low latency (FrontEnd::set_lines): row k of the field in hand, to the line sink.
++  void emit_line(int64_t k) {
++    line_sink(Line{reinterpret_cast<const uint8_t *>(field_row(k)), o.width, static_cast<int>(k), cur_field,
++                 std_->window.lines, std_});
++  }
++
++  // Denoise: the row about to be drawn as it was shown last field.
++  void before_draw(int64_t k) {
++    dn_row = pic.denoise;
++    if (dn_row) {
++      const uint32_t *row = field_row(k);
++      dn_prev.assign(row, row + o.width);
++    }
++  }
++
++  // Edge colour: where the brightness within +-4 pixels (and just above, in this field) spans more than half of
++  // black-to-white, the colour fades out (fully past 0.8): those fringes are brightness mistaken for colour.
++  int64_t ec_up_k = -2;  // the row ec_up holds (-2: none)
++  void edge_colour_row(uint32_t *row, int64_t k) {
++    constexpr int R4 = 4;
++    const int W = o.width;
++    ec_y.resize(static_cast<size_t>(W));
++    for (int x = 0; x < W; x++) {
++      const uint32_t c = row[x];
++      ec_y[x] = (0.299f * static_cast<float>(c & 0xff) + 0.587f * static_cast<float>((c >> 8) & 0xff) +
++                 0.114f * static_cast<float>((c >> 16) & 0xff)) * (1.f / 255);
++    }
++    const bool up = ec_up_k == k - 1 && ec_up.size() == ec_y.size();
++    for (int x = 0; x < W; x++) {
++      float lo = 1e9f, hi = -1e9f;
++      for (int j = std::max(0, x - R4); j <= std::min(W - 1, x + R4); j++) lo = std::min(lo, ec_y[j]), hi = std::max(hi, ec_y[j]);
++      if (up)  // and the row above: the steps at the tops and bottoms of letters
++        for (int j = std::max(0, x - 1); j <= std::min(W - 1, x + 1); j++) lo = std::min(lo, ec_up[j]), hi = std::max(hi, ec_up[j]);
++      const float fade = std::clamp((hi - lo - 0.5f) / 0.3f, 0.f, 1.f);
++      if (fade <= 0) continue;
++      const uint32_t c = row[x];
++      const float y = ec_y[x] * 255.f, keep = 1.f - fade;
++      const auto m = [&](uint32_t ch) { return static_cast<uint32_t>(std::clamp(y + (static_cast<float>(ch) - y) * keep + 0.5f, 0.f, 255.f)); };
++      row[x] = 0xff000000u | m((c >> 16) & 0xff) << 16 | m((c >> 8) & 0xff) << 8 | m(c & 0xff);
++    }
++    ec_up.swap(ec_y);
++    ec_up_k = k;
++  }
++
++  // Denoise: the freshly drawn row blended with the same row last field (dn_prev, what was shown) where the two
++  // barely differ, brightness and colour each on its own (colour is far noisier on a weak signal, and the eye
++  // forgives it lagging a little). sigma = that part's noise, from the last field's differences: under 1.5 sigma
++  // the new value counts 1/4 (noise averages over ~7 pictures), past 3.5 sigma it is shown as drawn (motion: no
++  // trails). Where the brightness moved, the colour follows it at once.
++  void denoise_row(uint32_t *row) {
++    if (dn_prev.size() != static_cast<size_t>(o.width)) return;
++    const float ty1 = 1.5f * dn_noise, ty2 = 3.5f * dn_noise, iy = 1.f / (ty2 - ty1);
++    const float tc1 = 1.5f * dn_cnoise, tc2 = 3.5f * dn_cnoise, ic = 1.f / (tc2 - tc1);
++    constexpr float kMin = 0.25f;
++    uint64_t blended = 0;
++    for (int x = 0; x < o.width; x++) {
++      const uint32_t c = row[x], p = dn_prev[x];
++      const float cr = static_cast<float>(c & 0xff), cg = static_cast<float>((c >> 8) & 0xff), cb = static_cast<float>((c >> 16) & 0xff);
++      const float pr = static_cast<float>(p & 0xff), pg = static_cast<float>((p >> 8) & 0xff), pb = static_cast<float>((p >> 16) & 0xff);
++      const float cy = 0.299f * cr + 0.587f * cg + 0.114f * cb, py = 0.299f * pr + 0.587f * pg + 0.114f * pb;
++      const float cu = cb - cy, cv = cr - cy, pu = pb - py, pv = pr - py;
++      const float dy = std::fabs(cy - py), dc = std::max(std::fabs(cu - pu), std::fabs(cv - pv));
++      dn_hist[std::min(255, static_cast<int>(dy * 4.f))]++;
++      dn_chist[std::min(255, static_cast<int>(dc * 2.f))]++;
++      const float ay = dy <= ty1 ? kMin : dy >= ty2 ? 1.f : kMin + (1.f - kMin) * (dy - ty1) * iy;
++      float ac = dc <= tc1 ? kMin : dc >= tc2 ? 1.f : kMin + (1.f - kMin) * (dc - tc1) * ic;
++      ac = std::max(ac, ay);
++      if (ay >= 1.f && ac >= 1.f) continue;
++      const float y = py + ay * (cy - py), u = pu + ac * (cu - pu), v = pv + ac * (cv - pv);
++      const float r = y + v, b = y + u, g = (y - 0.299f * r - 0.114f * b) * (1.f / 0.587f);
++      const auto q = [](float z) { return static_cast<uint32_t>(std::clamp(z + 0.5f, 0.f, 255.f)); };
++      row[x] = 0xff000000u | q(b) << 16 | q(g) << 8 | q(r);
++      blended++;
++    }
++    dn_px += static_cast<uint64_t>(o.width);
++    dn_blend += blended;
++  }
++
++  // Denoise: at each field's end, the noise from the differences seen. A still part of the picture differs by
++  // |noise|, whose 25th percentile is ~0.34 sigma; motion only pushes the percentile up, so this errs high in a busy
++  // picture (capped: a little less denoise there, never long trails).
++  static float hist_sigma(const uint32_t *h, float per_bin, float lo, float hi) {
++    uint64_t tot = 0;
++    for (int i = 0; i < 256; i++) tot += h[i];
++    if (tot < 10000) return -1;
++    uint64_t c = 0;
++    int p = 0;
++    for (; p < 255; p++) {
++      c += h[p];
++      if (c * 4 >= tot) break;
++    }
++    return std::clamp((static_cast<float>(p) + 0.5f) * per_bin / 0.34f, lo, hi);
++  }
++  void denoise_field_end() {
++    const float sy = hist_sigma(dn_hist, 0.25f, 1.f, 8.f), sc = hist_sigma(dn_chist, 0.5f, 2.f, 64.f);
++    if (sy > 0) dn_noise += 0.25f * (sy - dn_noise);
++    if (sc > 0) dn_cnoise += 0.25f * (sc - dn_cnoise);
++    if (sy > 0) dn_still = dn_px ? static_cast<float>(dn_blend) / static_cast<float>(dn_px) : 0.f;
++    std::memset(dn_hist, 0, sizeof dn_hist);
++    std::memset(dn_chist, 0, sizeof dn_chist);
++    dn_px = dn_blend = 0;
++  }
++
++  // Still weave: at a field's end, its motion against the same field a frame earlier, then this field becomes the
++  // "frame earlier" for next time. Motion = how far the brightness is outside the range of the earlier picture's
++  // pixel and its two neighbours: the line timing wobbles by a fraction of a pixel from frame to frame, and a still
++  // sharp edge (OSD text) must not count as moving because of that.
++  void field_motion(int which) {
++    const std::vector<uint8_t> &f = which == 0 ? fieldA : fieldB;
++    std::vector<uint8_t> &prev = which == 0 ? sw_prevA : sw_prevB, &mot = which == 0 ? sw_motA : sw_motB;
++    const size_t n_px = f.size() / 4, W = static_cast<size_t>(o.width);
++    if (prev.size() != n_px) prev.assign(n_px, 0), mot.assign(n_px, 255);
++    sw_y.resize(n_px);
++    for (size_t i = 0; i < n_px; i++) {
++      const uint8_t *px = &f[i * 4];
++      sw_y[i] = static_cast<uint8_t>((px[0] * 77 + px[1] * 150 + px[2] * 29) >> 8);
++    }
++    for (size_t i = 0; i < n_px; i++) {
++      const size_t x = i % W;
++      int lo = prev[i], hi = prev[i];
++      if (x > 0) lo = std::min(lo, int(prev[i - 1])), hi = std::max(hi, int(prev[i - 1]));
++      if (x + 1 < W) lo = std::min(lo, int(prev[i + 1])), hi = std::max(hi, int(prev[i + 1]));
++      const int y = sw_y[i];
++      mot[i] = static_cast<uint8_t>(std::min(255, std::max({0, y - hi, lo - y})));
++    }
++    prev.swap(sw_y);
++    sw_seen[which] = fields_seen;
++  }
++
++  // Still weave on a frame made with smooth lines from one field (upper: it is on the even lines): where nothing
++  // has moved, the lines between its own are the other field's real lines (g: already shown) instead of the
++  // interpolation. mf / mg: this field's and the other field's motion; past kStill the interpolation takes over,
++  // fully by kMoving (no combing).
++  static constexpr int kStill = 10, kMoving = 26;
++  static void still_weave(uint8_t *frame, const uint8_t *g, const uint8_t *mf, const uint8_t *mg, bool upper, int W, int A) {
++    const size_t rowb = static_cast<size_t>(W) * 4;
++    for (int y = upper ? 1 : 0; y < 2 * A; y += 2) {
++      const int r = y >> 1;
++      const int rp = upper ? r : std::max(r - 1, 0), rq = upper ? std::min(r + 1, A - 1) : r;
++      const uint8_t *m1 = mf + static_cast<size_t>(rp) * W, *m2 = mf + static_cast<size_t>(rq) * W;
++      const uint8_t *m3 = mg + static_cast<size_t>(r) * W;
++      const uint8_t *gr = g + static_cast<size_t>(r) * rowb;
++      uint8_t *dst = frame + static_cast<size_t>(y) * rowb;
++      for (int x = 0; x < W; x++) {
++        int m = 0;
++        for (int j = std::max(0, x - 1); j <= std::min(W - 1, x + 1); j++) m = std::max({m, int(m1[j]), int(m2[j]), int(m3[j])});
++        const int t = std::clamp((m - kStill) * 256 / (kMoving - kStill), 0, 256);  // 0 = still: weave, 256 = moving
++        for (int c = 0; c < 4; c++) {
++          const int e = dst[x * 4 + c], w = gr[x * 4 + c];
++          dst[x * 4 + c] = static_cast<uint8_t>(w + (((e - w) * t) >> 8));
++        }
++      }
++    }
++  }
++
++  // Async frames: a whole field's frame built and handed to the sink on the frame thread. A busy frame thread: the
++  // newer picture replaces the one waiting.
++  void deliver_async(const std::vector<uint8_t> &f, const std::vector<uint8_t> &g, const std::vector<uint8_t> &mf,
++                     const std::vector<uint8_t> &mg, bool upper, bool weave, LineTimes times) {
++    if (!fw.joinable()) fw = std::thread([this, tag = thread_tag()] {
++      set_thread_tag(tag);
++      run_thread_hook("pictures");
++      frame_thread();
++    });
++    {
++      std::lock_guard<std::mutex> l(fm);
++      fjob.f.assign(f.begin(), f.end());
++      if (weave) {
++        fjob.g.assign(g.begin(), g.end());
++        fjob.mf.assign(mf.begin(), mf.end());
++        fjob.mg.assign(mg.begin(), mg.end());
++      }
++      fjob.upper = upper;
++      fjob.smooth = pic.smooth_lines;
++      fjob.weave = weave;
++      fjob.W = o.width;
++      fjob.A = std_->window.lines;
++      fjob.std = std_;
++      fjob.times = times;
++      fjob_have = true;
++    }
++    fcv.notify_one();
++  }
++
++  void frame_thread() {
++    FrameJob j;
++    Deinterlacer di;  // (its own: the decoding thread's is the decoder's)
++    std::vector<uint8_t> out;
++    for (;;) {
++      {
++        std::unique_lock<std::mutex> l(fm);
++        fcv.wait(l, [&] { return fjob_have || f_quit; });
++        if (f_quit) return;
++        fjob_have = false;
++        std::swap(j, fjob);
++      }
++      const int W = j.W, A = j.A;
++      out.resize(static_cast<size_t>(W) * 2 * A * 4);
++      if (j.smooth) di.smooth(j.f.data(), j.upper, W, A, out.data(), 0, 2 * A);
++      else double_lines(j.f.data(), W, A, out.data(), 0, 2 * A);
++      if (j.weave) still_weave(out.data(), j.g.data(), j.mf.data(), j.mg.data(), j.upper, W, A);
++      sink(Frame{out.data(), W, 2 * A, j.std, 0, 2 * A, j.times});
++    }
++  }
++
++  void stop_frames() {
++    if (!fw.joinable()) return;
++    {
++      std::lock_guard<std::mutex> l(fm);
++      f_quit = true;
++    }
++    fcv.notify_one();
++    fw.join();
++  }
++
++  // Widescreen signal. A camera sending a 16:9 picture squeezed into the 4:3 frame can say so on a line above the
++  // picture: PAL WSS (EN 300 294, line 23: run-in + start code at 5 MHz elements from ~11 us, then biphase bits;
++  // bits 0-3 = 1110 is "16:9 full format") or NTSC ID-1 (IEC 61880, line 20: reference bits 1 0 at fsc/8 from
++  // ~11.2 us, then 20 bits; bit 1 = 16:9, bit 2 = letterbox, bits 15-20 a CRC-6). The few lines around it are tried
++  // once per field (timing searched +-1.5 us); three alike in a row set wide_state, ~3 s without one clears it.
++  // (Read off the luma ring, or with the comb filter off the discriminator's output as it is, three samples' mean.)
++  void vbi_line(double ls) {
++    const double us = 1e-6 * fs;
++    const float blank = levels.blank, tip = levels.tip, sign = levels.sign;
++    const float white = blank + 2.5f * (blank - tip), yscale = 1.f / (white - blank);
++    const auto y_at = [&](double t_us, float &y) {
++      const double p = ls + t_us * us;
++      const int64_t i0 = static_cast<int64_t>(p);
++      if (!R.has(i0 - 1, i0 + 3)) return false;
++      const auto at = [&](int64_t i) {
++        const size_t m = R.mask;
++        return comb ? (R.luma[(i - 1) & m] + R.luma[i & m] + R.luma[(i + 1) & m]) * (1.f / 3) : R.luma[i & m];
++      };
++      const float f = static_cast<float>(p - static_cast<double>(i0)), v0 = at(i0), v1 = at(i0 + 1);
++      y = (sign * (v0 + (v1 - v0) * f) - blank) * yscale;
++      return true;
++    };
++    int result = -1;
++    if (std_ == &kPal) {
++      static const char *kHead = "11111000111000111000111000111" "000111100011110000011111";  // run-in, start code
++      constexpr int kN = 53 + 4 * 6;
++      float e[kN];
++      int best = -1;
++      double best_off = 0;
++      for (double off = -1.5; off <= 1.5; off += 0.05) {
++        float lo = 1e9f, hi = -1e9f;
++        bool ok = true;
++        for (int i = 0; i < kN && ok; i++) ok = y_at(11.0 + off + (i + 0.5) * 0.2, e[i]), lo = std::min(lo, e[i]), hi = std::max(hi, e[i]);
++        if (!ok || hi - lo < 0.3f) continue;
++        const float th = 0.5f * (lo + hi);
++        int m = 0;
++        for (int i = 0; i < 53; i++) m += (e[i] > th) == (kHead[i] == '1');
++        if (m > best) best = m, best_off = off;
++      }
++      if (best >= 50) {
++        float lo = 1e9f, hi = -1e9f;
++        for (int i = 0; i < kN; i++) y_at(11.0 + best_off + (i + 0.5) * 0.2, e[i]), lo = std::min(lo, e[i]), hi = std::max(hi, e[i]);
++        int bits[4], ones = 0;
++        bool clear = true;
++        for (int b = 0; b < 4; b++) {
++          const float *q = e + 53 + 6 * b, s1 = q[0] + q[1] + q[2], s2 = q[3] + q[4] + q[5];
++          bits[b] = s1 > s2;  // biphase: 1 = 111000, 0 = 000111
++          ones += bits[b];
++          clear = clear && std::fabs(s1 - s2) > 0.9f * (hi - lo);
++        }
++        if (clear && ones % 2 == 1) result = bits[0] && bits[1] && bits[2] && !bits[3] ? 1 : 0;  // odd parity
++      }
++    } else {
++      const double Tb = 8.0 / (315.0 / 88.0);  // us per bit (fsc / 8)
++      constexpr int kN = 22;
++      float e[kN];
++      for (double off = -1.5; off <= 1.5 && result < 0; off += 0.1) {
++        float lo = 1e9f, hi = -1e9f;
++        bool ok = true;
++        for (int i = 0; i < kN && ok; i++) ok = y_at(11.2 + off + (i + 0.5) * Tb, e[i]), lo = std::min(lo, e[i]), hi = std::max(hi, e[i]);
++        if (!ok || hi - lo < 0.3f) continue;
++        const float th = 0.5f * (lo + hi);
++        int bit[kN];
++        for (int i = 0; i < kN; i++) bit[i] = e[i] > th;
++        if (!bit[0] || bit[1]) continue;  // reference 1 0
++        unsigned crc = 0x3f;              // CRC-6, x^6 + x + 1, preset to ones, over bits 1-14
++        for (int i = 2; i < 16; i++) {
++          const unsigned fb = ((crc >> 5) & 1u) ^ static_cast<unsigned>(bit[i]);
++          crc = (crc << 1) & 0x3fu;
++          if (fb) crc ^= 0x03u;
++        }
++        unsigned got = 0;
++        for (int i = 16; i < 22; i++) got = got << 1 | static_cast<unsigned>(bit[i]);
++        if (got == crc) result = bit[2] && !bit[3] ? 1 : 0;  // 16:9, not letterboxed
++      }
++    }
++    if (result < 0) return;
++    vbi_done = fields_seen;
++    vbi_heard = fields_seen;
++    if (result == vbi_cand) vbi_run++;
++    else vbi_cand = result, vbi_run = 1;
++    if (vbi_run >= 3) wide_state.store(result, std::memory_order_relaxed);
++  }
++
++  // Gap (FrontEnd::gap): samples were lost before this block. The field being drawn has a hole in it: it is not
++  // finished or shown (the last whole picture stays up), and nothing is drawn until the next vertical sync begins a
++  // field. (A faint signal is left to the hold and the flywheel's doubt, which keep its fields going through such a
++  // jump: it shows few of its vertical syncs.) The line grid finds the hsyncs again by itself (a re-phase).
++  void take_gap() {
++    if (!gap_pending.exchange(false, std::memory_order_relaxed)) return;
++    vgaps++;
++    if (acquiring || faint()) return;
++    cur_field = -1;
++    field_strips = false;
++    haveA = haveB = false;
++    pending_start.reset();
++    rhythm.forget();
++    vert.reset();
++    stream_epoch++;
++    sep.forget();
++    bad_from = -1;
++  }
++
+   // Is a pulse that begins at edge the third or later of a run of strays a line apart?
+   bool in_a_run(double edge) const {
+     return stray_run >= 2 && last_stray >= 0 && std::fabs(edge - last_stray - T) < 0.03 * T;
+@@ -780,8 +1283,20 @@ private:
+ };
+ 
+ // ---- front end: its two halves made, and decode()'s (demod()'s is in demod.cpp) --------------------------
++// Play RX: the comb filter as DecoderOpts::luma_filter says (-1: as ARX_LUMA says, where it is set; as p has it
++// where it is not)
++static PictureOpts with_luma(PictureOpts p, int luma_filter) {
++  if (luma_filter == 0 || luma_filter == 1) {
++    p.comb = luma_filter == 1;
++  } else if (const char *e = std::getenv("ARX_LUMA")) {
++    if (!std::strcmp(e, "comb")) p.comb = true;
++    else if (!std::strcmp(e, "classic")) p.comb = false;
++  }
++  return p;
++}
++
+ FrontEnd::FrontEnd(double fs_in, double shift_hz, FrameSink sink, const DecoderOpts &o, const PictureOpts &p)
+-    : _fs_in(fs_in), _fs_out(fs_in >= 40e6 ? fs_in / 2 : fs_in), _decimate(fs_in >= 40e6), _picture(p) {
++    : _fs_in(fs_in), _fs_out(fs_in >= 40e6 ? fs_in / 2 : fs_in), _decimate(fs_in >= 40e6), _picture(with_luma(p, o.luma_filter)) {
+   for (int i = 0; i < kHb; i++) {
+     const int k = i - kHb / 2;
+     const double w = 0.5 - 0.5 * std::cos(2 * M_PI * (i + 0.5) / kHb);
+@@ -810,17 +1325,63 @@ DecoderStats FrontEnd::stats() const {
+   return s;
+ }
+ 
+-void FrontEnd::decode(const std::vector<float> &d, double t_end) {
++void FrontEnd::decode(const std::vector<float> &d, double t_end) { decode(d.data(), d.size(), nullptr, t_end); }
++
++void FrontEnd::decode(const float *d, size_t n, const uint8_t *bad, double t_end) {
++  static thread_local bool flushed = false;
++  if (!flushed) flush_denormals(), flushed = true;
++  // Play RX sparkle repair: each run of samples marked as a click (demod) becomes a straight line between the good
++  // samples either side, before anything sees it: the sync path, the picture's paths and the comb. A run longer
++  // than kMaxRun is left as it is and marked 2 (the line it is in is mended from its neighbours instead). A run at
++  // the end of the block is held at the last good sample; one at the start goes from the last good sample before.
++  const float *in = d;
++  const uint8_t *marks = nullptr;
++  if (bad && repair_on()) {
++    constexpr size_t kMaxRun = 64;
++    _rbuf.assign(d, d + n);
++    _rbad.assign(bad, bad + n);
++    float *x = _rbuf.data();
++    uint64_t patched = 0;
++    for (size_t i = 0; i < n;) {
++      if (!_rbad[i]) {
++        _last_good = x[i++];
++        continue;
++      }
++      size_t j = i;
++      while (j < n && _rbad[j]) j++;
++      if (j - i > kMaxRun) {
++        std::fill(_rbad.begin() + static_cast<std::ptrdiff_t>(i), _rbad.begin() + static_cast<std::ptrdiff_t>(j), uint8_t{2});
++      } else {
++        const float a = _last_good, b = j < n ? x[j] : a;
++        const float step = (b - a) / static_cast<float>(j - i + 1);
++        for (size_t q = i; q < j; q++) x[q] = a + step * static_cast<float>(q - i + 1);
++        patched++;
++      }
++      i = j;
++    }
++    if (patched) _dec->clicks_repaired.fetch_add(patched, std::memory_order_relaxed);
++    in = x;
++    marks = _rbad.data();
++  }
+   // (the filter demod() has in use now: this block's, or with the two halves on two threads that of a block
+   // a moment after it, which matters to a few lines' colour when the filter changes)
+   if (_chan) _dec->filtered_by(_chan->in_use());
+-  _dec->push_block(d.data(), d.size(), t_end);
+-  if (_chan) _chan->steer(_dec->sync(), static_cast<double>(d.size()) / _fs_out);
++  _dec->push_block(in, n, t_end, marks);
++  if (_chan) {
++    _chan->force_in(picture().channel_filter);  // Play RX HD picture: in whatever the noise
++    _chan->steer(_dec->sync(), static_cast<double>(n) / _fs_out);
++  }
+ }
+ 
++void FrontEnd::gap() { _dec->gap_pending.store(true, std::memory_order_relaxed); }
++
++void FrontEnd::set_async_frames(bool on) { _dec->async_frames = on; }
++
++void FrontEnd::set_lines(LineSink lines) { _dec->line_sink = std::move(lines); }
++
+ void FrontEnd::feed(const cf *xs, size_t n) {
+-  demod(xs, n, _dbuf);
+-  decode(_dbuf);
++  demod(xs, n, _dbuf, &_bad);
++  decode(_dbuf.data(), _dbuf.size(), _bad.size() == _dbuf.size() ? _bad.data() : nullptr);
+ }
+ 
+ }  // namespace kp
+diff --git a/native/dsp/video.h b/native/dsp/video.h
+index 803ea9e..2e7b0f3 100644
+--- a/native/dsp/video.h
++++ b/native/dsp/video.h
+@@ -43,6 +43,18 @@ struct Frame {
+ };
+ using FrameSink = std::function<void(const Frame &)>;
+ 
++// Play RX low latency (its line sink, FrontEnd::set_lines): one picture line, handed out the moment the decoder has
++// drawn it (about a line after it arrived) instead of at the end of its field. 4 bytes per pixel (R, G, B, 0xff);
++// valid only during the callback. row: the line within its field (0 .. active-1); field 0 is the lower field (frame
++// lines 2*row + 1), field 1 the upper (2*row). A line mended later (sparkle repair) is handed out again.
++struct Line {
++  const uint8_t *data;
++  int width, row, field, active;
++  const VideoStd *std;
++  double t_s = 0;  // when the newest samples of the line arrived (steady clock, s): set by the caller of decode(), 0 = unknown
++};
++using LineSink = std::function<void(const Line &)>;
++
+ 
+ struct DecoderStats {
+   bool acquiring = true;
+@@ -71,6 +83,12 @@ struct DecoderStats {
+   float sync_snr = 0, depth_ref = 0;
+   float filter_mhz = 0;                   // the front end's channel filter: how wide (0: out) ...
+   uint64_t filter_changes = 0;            // ... and how often it has come in, gone out or been retuned
++  // Play RX:
++  uint64_t clicks_repaired = 0, lines_kept = 0;  // sparkle repair (set_repair): FM clicks patched, broken lines mended
++  float dn_noise = 0;                     // denoise (PictureOpts::denoise): the picture's estimated noise (0..255 steps)
++  float dn_still = 0;                     // ... and the fraction of the last field it blended (0..1)
++  int wide = -1;                          // the camera's widescreen signal (PAL WSS / NTSC ID-1): -1 none, 0 4:3, 1 16:9
++  uint64_t vgaps = 0;                     // times FrontEnd::gap() dropped a half-drawn field
+ };
+ 
+ struct DecoderOpts {
+@@ -103,6 +121,9 @@ struct DecoderOpts {
+   // For the bench (kp_replay --filter-in): the channel filter in whatever the sync's noise, to see what it does to
+   // a clean picture.
+   bool channel_filter_in = false;
++  // Play RX: the comb filter (PictureOpts::comb) when the FrontEnd is made without picture switches of its own:
++  // 1 on, 0 off, -1 from the environment, ARX_LUMA=classic|comb (default comb)
++  int luma_filter = -1;
+ };
+ 
+ // The picture switches: one value, given to a FrontEnd when it is made and changed with set_picture(). A new set
+@@ -131,6 +152,22 @@ struct PictureOpts {
+   // pictures would have to wait for Frame::finished()).
+   // From the Play RX fork's line sink (github.com/scerstt/PlayRX).
+   bool strips : 1 = false;
++  // Play RX's HD picture and Sharp OSD (github.com/scerstt/PlayRX), any time, from any thread:
++  //  denoise         steady picture. Each pixel is compared with the same pixel of the previous field of the same
++  //                  kind (already shown); where it barely changed (OSD text, sky, a parked quad) the two are
++  //                  blended, so the noise averages out over several pictures; where it changed (motion) the new
++  //                  pixel is shown as it is. The threshold follows the picture's own noise. No delay.
++  //  edge_colour     clean colour at sharp edges: where the brightness spans most of black-to-white within +-4
++  //                  pixels (or just above), the colour fades out (fringes on OSD text). No delay.
++  //  channel_filter  the channel filter (DecoderOpts::channel_filter) in whatever the sync's noise, not only while
++  //                  it is noisy.
++  //  still_weave     (smooth lines on) where nothing has moved, the line between a field's lines is the other
++  //                  field's real line (the field before: already shown) instead of an interpolation: full vertical
++  //                  detail on OSD text and anything else holding still. Moving parts are interpolated as before.
++  bool denoise : 1 = false;
++  bool edge_colour : 1 = false;
++  bool channel_filter : 1 = false;
++  bool still_weave : 1 = false;
+ };
+ 
+ // Low latency: how many field lines a strip (PictureOpts::strips) holds: ~2 ms of picture, 8 strips a field NTSC,
+@@ -140,6 +177,29 @@ constexpr int kStripRows = 32;
+ class Decoder;
+ class ChannelFilter;
+ 
++// ---- Play RX: switches for every decoder in the process (take effect at once, from any thread) ----
++
++// Sparkle repair. The white / black sparkles of a weak signal are FM "clicks": the carrier's envelope collapses and
++// its phase slips a turn. The front end marks those instants (demod()'s bad), the samples there are patched over
++// (a straight line between the good points either side) before the decoder sees them, and a line still badly hit
++// is redrawn from the lines above and below it once the line below is in. No delay is added.
++void set_repair(bool on);
++bool repair_on();
++// Smooth lines (PictureOpts::smooth_lines) for every decoder, on top of each FrontEnd's own switch.
++void set_smooth_lines(bool on);
++bool smooth_lines_on();
++// Called at the start of each thread a decoder starts ("pictures": the async frames thread): e.g. to raise its
++// priority like the caller's and to name it.
++void set_thread_hook(void (*hook)(const char *what));
++// A label for this thread (e.g. "slot 3"; the string must outlive the decoder). The threads a decoder starts from
++// it get the same label, so the hook can tell whose they are (thread_tag(): this thread's, or null).
++void set_thread_tag(const char *tag);
++const char *thread_tag();
++void run_thread_hook(const char *what);  // (the decoder's own threads, at their start)
++// Treat floating point values too small to matter (denormals) as zero on this thread: filters decaying towards
++// silence make them, and the CPU computes them many times slower. demod() and decode() do it for their threads.
++void flush_denormals();
++
+ // IQ (at fs_in) -> DC removal -> NCO -> [halfband /2 when fs_in >= 40e6] -> [channel filter, while the sync is
+ // noisy] -> FM discriminator -> Decoder.
+ class FrontEnd {
+@@ -158,6 +218,21 @@ public:
+   void decode(const std::vector<float> &d, double t_end = 0);
+   DecoderStats stats() const;
+   double fs_demod() const { return _fs_out; }
++  // Play RX: demod() with sparkle repair's marks (bad: per output sample, 1 = a click there; empty while the
++  // repair is off), and decode() of n samples with them (bad may be null). t_end as above.
++  void demod(const cf *x, size_t n, std::vector<float> &out, std::vector<uint8_t> *bad);
++  void decode(const float *d, size_t n, const uint8_t *bad = nullptr, double t_end = 0);
++  // Play RX: samples were dropped before the next decode() (the PC fell behind, a bank lost): the half-drawn
++  // field is not shown, and the fields are found again from the next vertical sync instead of being kept on a line
++  // count that no longer matches. Any thread.
++  void gap();
++  // Play RX async frames: true = whole pictures are built and handed to the FrameSink on a thread of their own, so
++  // the decoding thread goes straight on with the next lines. Call on the decoding thread.
++  void set_async_frames(bool on);
++  // Play RX low latency (its line sink): every line as it is drawn, on the decoding thread (empty: none). Before the
++  // first decode(), on the thread that will call it.
++  void set_lines(LineSink lines);
++  PictureOpts picture() const { return _picture.load(std::memory_order_relaxed); }
+ 
+ private:
+   double _fs_in, _fs_out, _shift = 0;
+@@ -173,6 +248,12 @@ private:
+   std::vector<float> _yr, _yi;     // decimated, with room in front for the channel filter's history
+   int _phase = 0;                  // start of the next halfband window in the next chunk (0 or 1)
+   std::vector<float> _dbuf;
++  std::vector<float> _env;  // Play RX sparkle repair: each output sample's envelope (power) ...
++  float _pref = 0;          // ... and its recent level
++  std::vector<uint8_t> _bad;
++  std::vector<float> _rbuf;   // ... and decode()'s copy of a block it patches, with its marks
++  std::vector<uint8_t> _rbad;
++  float _last_good = 0;       // the last sample not marked
+   std::atomic<PictureOpts> _picture;  // set_picture(): read by the decoder at each line
+   void tune(double hz);
+   Decoder *_dec;

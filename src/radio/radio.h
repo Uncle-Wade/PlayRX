@@ -90,6 +90,10 @@ public:
   // the bank and decode queues kept short (a backlog is dropped, not drawn late) and the USB, DSP and decode threads
   // in the "Pro Audio" class (Windows). Takes effect at once.
   void set_low_latency(bool on) { _lowlat = on; }
+  // Spread decoding over more cores (every radio): each feed's pictures built on a thread of the decoder's own
+  // (FrontEnd::set_async_frames), so the decoding thread goes straight on with the next lines
+  static void set_more_cores(bool on);
+  static bool more_cores();
   bool is_idle();  // idle() and nothing since
   struct ComboStatus {
     bool on = false;

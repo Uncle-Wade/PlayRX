@@ -1,0 +1,14 @@
+diff --git a/native/CMakeLists.txt b/native/CMakeLists.txt
+index 2208424..9c450c1 100644
+--- a/native/CMakeLists.txt
++++ b/native/CMakeLists.txt
+@@ -60,7 +60,8 @@ target_compile_options(hdz_replay PRIVATE -O2 -Wall -Wextra)
+ # ---- desktop tools and tests: ctest -L kp (wifi-sdr / devourer register their own, which are not built here) ----
+ if(NOT ANDROID)
+   find_package(Threads REQUIRED)
+-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
++  # (Play RX: only the checks below run it; a build without Python, MSYS2's for one, configures all the same)
++  find_package(Python3 COMPONENTS Interpreter)
+   enable_testing()
+   set(PY ${Python3_EXECUTABLE})
+   set(T ${CMAKE_CURRENT_SOURCE_DIR}/tests)

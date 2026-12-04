@@ -51,10 +51,8 @@ void boost_thread(const char *what) {
 #endif
 }
 
-// The decoder's own threads, at their start: "decode 2" (two-core decoding) raised like the decoding thread, as
-// before; each named after its radio ("slot 2 decode 2", "slot 2 pictures") for the CPU readout.
+// The decoder's own thread, at its start: named after its radio ("slot 2 pictures") for the CPU readout.
 void decoder_thread(const char *what) {
-  if (std::strcmp(what, "decode 2") == 0) boost_thread(what);
   const char *tag = thread_tag();
   arx::perf::name_thread(std::string(tag ? tag : "radio") + " " + what);
 }
@@ -131,12 +129,18 @@ void Radio::open(int bus, const std::string &port) {
   _rx = std::move(rx);
   _ddropped = 0;
   _dsp = std::thread([this] { dsp_loop(); });
-  kp::set_thread_hook(decoder_thread);  // two-core decoding: the second decoding thread raised like this one; names
+  kp::set_thread_hook(decoder_thread);  // the decoder's own thread (pictures): named
   _decoder = std::thread([this] { decode_loop(); });
   _rx->start([this](const uint8_t *b, size_t n, const wsdr::BankMeta &m) {
     on_bank(b, n, m.seq, m.gen, m.fs, m.centre_hz, m.shift_hz);
   });
 }
+
+namespace {
+std::atomic<bool> g_more_cores{false};
+}
+void Radio::set_more_cores(bool on) { g_more_cores = on; }
+bool Radio::more_cores() { return g_more_cores.load(std::memory_order_relaxed); }
 
 void Radio::close() {
   _stop = true;
@@ -466,13 +470,13 @@ void Radio::handle_watch(Bank &b) {
   // ignore banks from before the retune
   if (std::fabs(b.centre_hz + b.shift_hz - req) > 1e3) return;
   if (!_fe || b.fs != _fe_fs || b.shift_hz != _fe_shift) {
-    DecoderOpts o;  // AnalogRX low latency: every line to _lines
-    if (_lines) o.lines = [this](const Line &l) {  // stamped with when its samples came in from USB
-      Line c = l;
+    DecoderOpts o;
+    _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, _frames, o);
+    if (_lines) _fe->set_lines([this](const Line &l) {  // AnalogRX low latency: every line to _lines,
+      Line c = l;                                      // stamped with when its samples came in from USB
       c.t_s = _dec_t;
       _lines(c);
-    };
-    _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, _frames, o);
+    });
     _fe_fs = b.fs;
     _fe_shift = b.shift_hz;
   } else if (b.gen != _fe_gen) {
@@ -759,7 +763,7 @@ void Radio::decode_loop() {
       _fps_t0_ms = now_ms();
     }
     // whole pictures built on a thread of their own: low latency, and two-core decoding (a third core for them)
-    cur->set_async_frames(_lowlat.load(std::memory_order_relaxed) || kp::two_core_decode_on());
+    cur->set_async_frames(_lowlat.load(std::memory_order_relaxed) || more_cores());
     _dec_t = blk.t_s;
     if (blk.gap) cur->gap();  // samples lost before this block: drop the half-drawn field, re-find the picture
     cur->decode(blk.d.data(), blk.d.size(), blk.bad.size() == blk.d.size() ? blk.bad.data() : nullptr);

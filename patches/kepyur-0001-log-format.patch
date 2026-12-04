@@ -1,12 +1,12 @@
 diff --git a/native/dsp/log.h b/native/dsp/log.h
-index 5e4f681..76deb78 100644
+index 5e4f681..a16d2dc 100644
 --- a/native/dsp/log.h
 +++ b/native/dsp/log.h
 @@ -8,7 +8,12 @@ enum class LogLevel { Debug, Info, Warn, Error };
  using LogSink = void (*)(LogLevel, const char *line);
  void set_log_sink(LogSink s);
  void set_log_debug(bool on);
-+// MinGW (UCRT): checked as C99 printf (%zu ...), which the UCRT vsnprintf behind logf supports
++// Play RX: MinGW (UCRT) checked as C99 printf (%zu ...), which the UCRT vsnprintf behind logf supports
 +#ifdef __MINGW32__
 +void logf(LogLevel l, const char *fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
 +#else
