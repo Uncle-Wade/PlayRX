@@ -204,7 +204,8 @@ private:
   // while (PictureOpts::rate, as the battery saver's), so the picture stays whole instead of samples being dropped.
   // DSP thread.
   int _auto_rate = 0;
-  int64_t _auto_changed_ms = 0, _auto_busy_ms = 0;
+  int64_t _auto_changed_ms = 0, _auto_busy_ms = 0, _auto_q_since_ms = 0, _auto_drop_t0_ms = 0;
+  int _auto_drops = 0;  // blocks dropped since _auto_drop_t0_ms
   std::atomic<int> _auto_rate_now{0};
   void auto_rate_tick(size_t queued, bool dropped);
 

@@ -409,6 +409,9 @@ void Radio::dsp_loop() {
       // a mode change: set the radio up for it (a new watch builds a new decoder)
       _fe.reset();
       _fe_gen = ~0u;
+      _auto_rate = 0;  // (decoding behind: judged afresh)
+      _auto_rate_now = 0;
+      _auto_q_since_ms = 0;
       reset_hdz();
       _live_kind = Kind::Analog;
       _lv_comp_db = _lv_comp_next = 0;
@@ -1028,16 +1031,25 @@ void Radio::decode_loop() {
   }
 }
 
-// Decoding behind: the blocks waiting for the decoding thread (queued: each a bank, ~0.4 ms at 20 MS/s), the
-// decoding thread's busy share over the last second (_dload_now), and blocks dropped from its queue. A step to fewer
-// fields drawn (every field -> 30/25 a second -> one in four) when it is over ~20 ms behind, drops blocks or is busy
-// over 90 % of the time, at most one step a second; back a step once it has been under 45 % busy and caught up for
-// 10 s (at the step below that is under ~70-90 %).
+// Decoding behind: the blocks waiting for the decoding thread (queued: each a bank, ~0.4 ms at 20 MS/s), its busy
+// share over the last second (_dload_now) and blocks dropped from its queue. Behind is over ~10 ms of blocks waiting
+// for 0.3 s on end (a burst while the decoder acquires, or at a stream's start, is over far sooner), 90 % busy, or
+// blocks dropped: at 128 waiting, or with low latency over 40 a second (it drops whatever is 8 ms old). Then a step
+// to fewer fields drawn (every field -> 30/25 a second -> one in four), at most one step a second; and back a step
+// once it has been under 45 % busy and caught up for 10 s (at the step below that is under ~70-90 %).
 void Radio::auto_rate_tick(size_t queued, bool dropped) {
   const int64_t t = now_ms();
   const float load = _dload_now.load(std::memory_order_relaxed);
-  // (a burst of blocks at a stream's start, or as the decoder acquires, is not falling behind: ~20 ms of them is)
-  const bool behind = dropped || queued > 48 || load > 0.9f;
+  if (queued > 24) {
+    if (_auto_q_since_ms == 0) _auto_q_since_ms = t;
+  } else {
+    _auto_q_since_ms = 0;
+  }
+  if (t - _auto_drop_t0_ms >= 1000) _auto_drop_t0_ms = t, _auto_drops = 0;
+  if (dropped) _auto_drops++;
+  const bool lowlat = _lowlat.load(std::memory_order_relaxed);
+  const bool behind = load > 0.9f || (_auto_q_since_ms != 0 && t - _auto_q_since_ms >= 300) ||
+                      (dropped && (!lowlat || _auto_drops > 40));
   if (behind || queued > 4 || load > 0.45f) _auto_busy_ms = t;
   int r = _auto_rate;
   if (behind && r < 2 && t - _auto_changed_ms >= 1000) r++;
