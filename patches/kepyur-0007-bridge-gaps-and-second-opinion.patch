@@ -1,5 +1,5 @@
 diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
-index 0c71556..fc05f22 100644
+index 0c71556..492159c 100644
 --- a/native/dsp/video.cpp
 +++ b/native/dsp/video.cpp
 @@ -78,6 +78,9 @@ public:
@@ -88,7 +88,7 @@ index 0c71556..fc05f22 100644
      lines = lines_locked = 0;
      cur_field = -1;
      field_strips = false;
-@@ -588,6 +610,57 @@ private:
+@@ -588,6 +610,58 @@ private:
              got.parts, kAcqParts, levels.tip, levels.blank, T / fs * 1e6, std_->name);
    }
  
@@ -125,7 +125,8 @@ index 0c71556..fc05f22 100644
 +    const int64_t since = so_last_line < 0 ? INT64_MAX : line_idx - so_last_line;
 +    KP_LOGD("video: second opinion: score %.2f (sync %s end), %d/%d recent lines", best, bsign > 0 ? "low" : "high",
 +            recent_locked, recent_n);
-+    if (best < kSoScore) {
++    // (nothing to do either if the lock has come right meanwhile: the fold re-phased it)
++    if (best < kSoScore || recent_locked * 2 >= recent_n) {
 +      if (since > 20 * kSoEvery) so_backoff = 1;
 +      return;
 +    }
@@ -146,7 +147,7 @@ index 0c71556..fc05f22 100644
    bool in_picture(int64_t k) const { return k >= 0 && k < std_->window.lines; }
  
    // A line has ended (ls: its start; locked: its hsync was found; own: the levels of its sync, where they are not
-@@ -609,8 +682,11 @@ private:
+@@ -609,8 +683,11 @@ private:
      if (picture && locked && !own && !hold.holding()) levels.measure(R, ls);
      if (!field_drawn) return;  // Play RX battery saver (PictureOpts::rate): a field not drawn
      if (picture) row_hit[static_cast<size_t>(l.k)] = repair_on() && line_hit(ls);
@@ -160,7 +161,7 @@ index 0c71556..fc05f22 100644
    }
  
    // ... through the notch chain: its burst out of the colour ring, and the line into its row (line_draw.h).
-@@ -631,7 +707,7 @@ private:
+@@ -631,7 +708,7 @@ private:
      if (picture) sep.refer(colour(sep.take(R, l.ls, at, levels.sign, drawn_against(l)), locked));
      else sep.pass(at);
      const int64_t above = l.k - sep.lag();
@@ -169,7 +170,7 @@ index 0c71556..fc05f22 100644
      before_draw(above);
      if (sep.draw(field_row(above))) row_drawn(above);
    }
-@@ -726,6 +802,7 @@ private:
+@@ -726,6 +803,7 @@ private:
      part_y = 0;
      std::fill(row_t.begin(), row_t.end(), 0);
      std::fill(row_hit.begin(), row_hit.end(), 0);
@@ -177,7 +178,7 @@ index 0c71556..fc05f22 100644
      bad_from = -1;
      ec_up_k = -2;
    }
-@@ -1263,12 +1340,26 @@ private:
+@@ -1263,12 +1341,26 @@ private:
      if (vbi_run >= 3) wide_state.store(result, std::memory_order_relaxed);
    }
  
@@ -208,7 +209,7 @@ index 0c71556..fc05f22 100644
      vgaps++;
      loop_reset();
      if (acquiring || faint()) return;
-@@ -1283,6 +1374,17 @@ private:
+@@ -1283,6 +1375,17 @@ private:
      bad_from = -1;
    }
  
@@ -226,7 +227,7 @@ index 0c71556..fc05f22 100644
    // ---- Steady lines (set_steady_lines): the line timing as a gear-shifted second-order loop ----
    // The line PLL steers each line's start a share kp of the way to its hsync and the line period by ki of the error
    // (phase and frequency: a type-2 loop, which follows a transmitter whose line rate is off without a standing
-@@ -1513,7 +1615,11 @@ void FrontEnd::decode(const float *d, size_t n, const uint8_t *bad, double t_end
+@@ -1513,7 +1616,11 @@ void FrontEnd::decode(const float *d, size_t n, const uint8_t *bad, double t_end
    }
  }
  
