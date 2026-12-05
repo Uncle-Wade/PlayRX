@@ -68,7 +68,7 @@ fi
 
 step "5/6 build"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target PlayRX
+cmake --build build --target PlayRX PlayLeagueCam  # (PlayLeagueCam.dll: the virtual cameras)
 
 step "6/6 ready-to-run folder"
 RUN=build/run
