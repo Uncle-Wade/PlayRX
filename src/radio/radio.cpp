@@ -1030,13 +1030,14 @@ void Radio::decode_loop() {
 
 // Decoding behind: the blocks waiting for the decoding thread (queued: each a bank, ~0.4 ms at 20 MS/s), the
 // decoding thread's busy share over the last second (_dload_now), and blocks dropped from its queue. A step to fewer
-// fields drawn (every field -> 30/25 a second -> one in four) when it is over ~10 ms behind, drops blocks or is busy
+// fields drawn (every field -> 30/25 a second -> one in four) when it is over ~20 ms behind, drops blocks or is busy
 // over 90 % of the time, at most one step a second; back a step once it has been under 45 % busy and caught up for
 // 10 s (at the step below that is under ~70-90 %).
 void Radio::auto_rate_tick(size_t queued, bool dropped) {
   const int64_t t = now_ms();
   const float load = _dload_now.load(std::memory_order_relaxed);
-  const bool behind = dropped || queued > 24 || load > 0.9f;
+  // (a burst of blocks at a stream's start, or as the decoder acquires, is not falling behind: ~20 ms of them is)
+  const bool behind = dropped || queued > 48 || load > 0.9f;
   if (behind || queued > 4 || load > 0.45f) _auto_busy_ms = t;
   int r = _auto_rate;
   if (behind && r < 2 && t - _auto_changed_ms >= 1000) r++;
