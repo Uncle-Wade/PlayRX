@@ -1835,13 +1835,18 @@ void poll_status() {
     publish_info(i);
   }
   {
+    // (held a minute past the last watching: an adapter that drops out and is opened again, a channel change, is
+    // not a moment for a PC that has been idle all along to go to sleep)
+    static int64_t last_watch = INT64_MIN / 2;
+    if (watching) last_watch = now_ms();
+    const bool awake = now_ms() - last_watch < 60000;
     static bool was = false;
-    if (watching != was) {
-      was = watching;
-      KP_LOGI("power: %s", watching ? "watching video: the PC kept awake (no sleep, screen on, not throttled)"
-                                    : "no video watched: the PC may sleep again");
+    if (awake != was) {
+      was = awake;
+      KP_LOGI("power: %s", awake ? "watching video: the PC kept awake (no sleep, screen on, not throttled)"
+                                 : "no video watched for a minute: the PC may sleep again");
     }
-    arx::power::keep_awake(watching);
+    arx::power::keep_awake(awake);
   }
   if (g_app.scanner.radio && !g_app.scanner.opening) {
     g_app.scanner.status = g_app.scanner.radio->status_json();
