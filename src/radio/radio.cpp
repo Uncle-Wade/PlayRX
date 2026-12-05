@@ -1,4 +1,5 @@
 #include "radio.h"
+#include "keep_awake.h"
 #include "mmcss.h"
 #include "perf.h"
 
@@ -16,6 +17,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 
 #include "log.h"
 #include "receiver.h"
@@ -56,6 +58,7 @@ void boost_thread(const char *what) {
   const int tid = static_cast<int>(gettid());
   const int rc = setpriority(PRIO_PROCESS, tid, -10);
   KP_LOGI("radio: %s thread %d nice -10: %s", what, tid, rc == 0 ? "ok" : "refused");
+  arx::power::high_qos_thread();  // Windows: never power throttled (keep_awake.h)
 #endif
 }
 
@@ -339,6 +342,40 @@ void Radio::unpack_b(const Bank &b, std::vector<cf> &out) {
   }
 }
 
+// One pass over the bank's words for both paths and their power: 32-bit halves (no 64-bit arithmetic shift, which
+// SSE2 lacks) and integer sums, so the compiler vectorises it. Path A: I [11:0], Q [23:12]; path B (kDmaBothPaths8822b):
+// I [35:24], Q [47:36]; each a 12-bit signed value.
+void Radio::unpack_ab(const Bank &b, bool want_b, double &pa, double &pb) {
+  const size_t ns = b.data.size() / 8;
+  _iq.resize(ns);
+  if (want_b) _iqb.resize(ns);
+  const uint8_t *p = b.data.data();
+  float *af = reinterpret_cast<float *>(_iq.data()), *bf = want_b ? reinterpret_cast<float *>(_iqb.data()) : nullptr;
+  int64_t sa = 0, sb = 0;
+  const auto run = [&](auto with_b) {
+    for (size_t i = 0; i < ns; i++) {
+      uint32_t lo, hi;
+      std::memcpy(&lo, p + 8 * i, 4);
+      std::memcpy(&hi, p + 8 * i + 4, 4);
+      const uint32_t m = (lo >> 24) | (hi << 8);  // bits 24..55 of the word
+      const int32_t ai = static_cast<int32_t>(lo << 20) >> 20, aq = static_cast<int32_t>(lo << 8) >> 20;
+      const int32_t bi = static_cast<int32_t>(m << 20) >> 20, bq = static_cast<int32_t>(m << 8) >> 20;
+      af[2 * i] = static_cast<float>(ai);
+      af[2 * i + 1] = static_cast<float>(aq);
+      if constexpr (decltype(with_b)::value) {
+        bf[2 * i] = static_cast<float>(bi);
+        bf[2 * i + 1] = static_cast<float>(bq);
+      }
+      sa += ai * ai + aq * aq;
+      sb += bi * bi + bq * bq;
+    }
+  };
+  if (want_b) run(std::true_type{});
+  else run(std::false_type{});
+  pa = static_cast<double>(sa);
+  pb = static_cast<double>(sb);
+}
+
 void Radio::dsp_loop() {
   boost_thread("dsp");
   arx::perf::name_thread(_tag + " demod");
@@ -466,12 +503,15 @@ void Radio::dsp_loop() {
                 _hgain_status, _hlevel_rms);
       else if (_status_ticks % 5 == 0 && _mode == Mode::Watch)
         KP_LOGI("status: watch %.1f MHz, cpu demod %.0f%% decode %.0f%%, dropped usb %llu decode %llu, restarts %llu, "
-                "%s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu", _watch_hz / 1e6, _load * 100, _dload * 100,
+                "%s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, gaps bridged %llu dropped %llu, "
+                "second opinions %llu%s", _watch_hz / 1e6, _load * 100, _dload * 100,
                 (unsigned long long)_dropped.load(), (unsigned long long)_ddropped.load(),
                 (unsigned long long)(_rx ? _rx->status().restarts : 0), _vstats.std_name,
                 _vstats.colour ? "colour" : "grey", _vstats.lock_recent, _fps,
                 (unsigned long long)_vstats.acquisitions, (unsigned long long)_vstats.losses,
-                (unsigned long long)_vstats.rephases);
+                (unsigned long long)_vstats.rephases, (unsigned long long)_vstats.gaps_filled,
+                (unsigned long long)_vstats.vgaps, (unsigned long long)_vstats.second_opinions,
+                _auto_rate_now.load() == 1 ? ", behind: 30 fps" : _auto_rate_now.load() == 2 ? ", behind: 1 field in 4" : "");
     }
   }
 }
@@ -653,10 +693,16 @@ void Radio::handle_watch(Bank &b) {
     if (_rx) why = _rx->status().last_fault;
     KP_LOGW("radio: stream restarted (gen %u, %s), decoder keeps going", b.gen, why.c_str());
   }
+  const bool same_stream = b.gen == _fe_gen;
   _fe_gen = b.gen;
   // a bank missing before this one (dropped from the full USB queue when the PC fell behind, a late
-  // bank, a restart): the decoder must not draw on across the hole as if the samples were continuous
+  // bank, a restart): the decoder must not draw on across the hole as if the samples were continuous. Within one
+  // stream the banks are numbered and all the same size, so how many samples are missing is known: the decoder
+  // bridges a short hole (FrontEnd::gap) instead of losing the field
   bool gap = b.seq != _dsp_last_seq + 1;
+  uint64_t lost = 0;
+  if (gap && same_stream && b.seq > _dsp_last_seq && b.fs > 0)
+    lost = (b.seq - _dsp_last_seq - 1) * static_cast<uint64_t>(static_cast<double>(b.data.size() / 8) * _fe->fs_demod() / b.fs + 0.5);
   _dsp_last_seq = b.seq;
   cap_bank(this, b.data, b.seq, b.fs, b.centre_hz, b.shift_hz);  // IQ capture (capture-iq.txt), when asked for
   {  // HD (steady picture, channel filter) and Sharp OSD (clean colour at sharp edges, still weave); battery saver
@@ -665,12 +711,13 @@ void Radio::handle_watch(Bank &b) {
     po.denoise = po.channel_filter = _hd.load() && bat == 0;
     po.edge_colour = po.still_weave = _osd.load() && bat == 0;
     po.rate = _lowlat.load(std::memory_order_relaxed) ? 0 : bat == 2 ? 1 : bat >= 3 ? 2 : 0;
+    po.rate = std::max<unsigned>(po.rate, static_cast<unsigned>(_auto_rate));  // decoding behind (auto_rate_tick)
     _fe->set_picture(po);
   }
-  unpack(b, _iq);
   const bool comb = _combine.load();
-  unpack_b(b, _iqb);  // always: cheap
-  measure(b);
+  double pa, pb;
+  unpack_ab(b, comb, pa, pb);
+  measure(b, pa, pb);
   if (comb != _combine_was) {
     _comb.reset();
     _combine_was = comb;
@@ -700,18 +747,30 @@ void Radio::handle_watch(Bank &b) {
     std::lock_guard<std::mutex> l(_dqm);
     // ~26 ms behind (low latency: over 8 ms since the oldest arrived): drop the oldest (the decoder re-phases)
     const double tq = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    bool dropped = false;
     while (!_dq.empty() && (_dq.size() >= 128 || (_lowlat && tq - _dq.front().t_s > 0.008))) {
-      _dpool.push_back(std::move(_dq.front().d));
+      DBlock &x = _dq.front();
+      // the block after the dropped ones carries the gap: theirs, and the samples of these
+      const bool known = (!_dgap || _dlost > 0) && (!x.gap || x.lost > 0) && x.fe == _fe;
+      _dlost = known ? _dlost + x.lost + x.d.size() : 0;
+      _dpool.push_back(std::move(x.d));
       _dq.pop_front();
       _ddropped++;
-      _dgap = true;  // the block after the dropped ones carries the gap
+      _dgap = dropped = true;
     }
     if (_dgap && !_dq.empty()) {
-      _dq.front().gap = true;
+      DBlock &x = _dq.front();
+      x.lost = (!x.gap || x.lost > 0) && _dlost > 0 ? x.lost + _dlost : 0;
+      x.gap = true;
       _dgap = false;
+      _dlost = 0;
     }
-    _dq.push_back(DBlock{_fe, std::move(d), std::move(bad), b.t_s, gap || _dgap});
+    uint64_t lost_all = lost;
+    if (_dgap) lost_all = (!gap || lost > 0) && _dlost > 0 ? lost + _dlost : 0;
+    _dq.push_back(DBlock{_fe, std::move(d), std::move(bad), b.t_s, gap || _dgap, lost_all});
     _dgap = false;
+    _dlost = 0;
+    auto_rate_tick(_dq.size(), dropped);
     // battery saver (max): the decoding thread woken once ~5 ms of blocks are in
     if (batching() && _dq.size() < batch_banks(b.fs, b.data.size())) return;
   }
@@ -735,6 +794,11 @@ void Radio::measure(const Bank &b) {
     pa += ai * ai + aq * aq;
     pb += bi * bi + bq * bq;
   }
+  measure(b, pa, pb);
+}
+
+void Radio::measure(const Bank &b, double pa, double pb) {
+  const size_t ns = b.data.size() / 8;
   // HDZero: the gain moves with the signal; the levels stay on the gate gain's scale (a change lands ~6 banks on)
   if (_lv_comp_delay > 0 && --_lv_comp_delay == 0) _lv_comp_db = _lv_comp_next;
   if (_lv_n == 0) _lv_t = b.t_s;
@@ -938,7 +1002,7 @@ void Radio::decode_loop() {
     // whole pictures built on a thread of their own: low latency, and two-core decoding (a third core for them)
     cur->set_async_frames(_lowlat.load(std::memory_order_relaxed) || more_cores());
     _dec_t = blk.t_s;
-    if (blk.gap) cur->gap();  // samples lost before this block: drop the half-drawn field, re-find the picture
+    if (blk.gap) cur->gap(blk.lost);  // samples lost before this block: bridged, or the half-drawn field dropped
     cur->decode(blk.d.data(), blk.d.size(), blk.bad.size() == blk.d.size() ? blk.bad.data() : nullptr);
     busy += std::chrono::duration<double>(std::chrono::steady_clock::now() - ta).count();
     {
@@ -957,10 +1021,32 @@ void Radio::decode_loop() {
     if (t - t0 >= 1000) {
       std::lock_guard<std::mutex> l(_m);
       _dload = busy / ((t - t0) / 1000.0);
+      _dload_now.store(static_cast<float>(_dload), std::memory_order_relaxed);
       busy = 0;
       t0 = t;
     }
   }
+}
+
+// Decoding behind: the blocks waiting for the decoding thread (queued: each a bank, ~0.4 ms at 20 MS/s), the
+// decoding thread's busy share over the last second (_dload_now), and blocks dropped from its queue. A step to fewer
+// fields drawn (every field -> 30/25 a second -> one in four) when it is over ~10 ms behind, drops blocks or is busy
+// over 90 % of the time, at most one step a second; back a step once it has been under 45 % busy and caught up for
+// 10 s (at the step below that is under ~70-90 %).
+void Radio::auto_rate_tick(size_t queued, bool dropped) {
+  const int64_t t = now_ms();
+  const float load = _dload_now.load(std::memory_order_relaxed);
+  const bool behind = dropped || queued > 24 || load > 0.9f;
+  if (behind || queued > 4 || load > 0.45f) _auto_busy_ms = t;
+  int r = _auto_rate;
+  if (behind && r < 2 && t - _auto_changed_ms >= 1000) r++;
+  else if (r > 0 && t - _auto_busy_ms >= 10000 && t - _auto_changed_ms >= 10000) r--;
+  if (r == _auto_rate) return;
+  KP_LOGW("radio: decoding %s (%.0f%% busy, %zu blocks waiting): %s", r > _auto_rate ? "falling behind" : "keeping up again",
+          load * 100, queued, r == 0 ? "every field drawn again" : r == 1 ? "drawing 30 (PAL 25) pictures a second for now" : "drawing one field in four for now");
+  _auto_rate = r;
+  _auto_changed_ms = t;
+  _auto_rate_now.store(r, std::memory_order_relaxed);
 }
 
 void Radio::handle_scan(Bank &b) {
@@ -1100,7 +1186,9 @@ std::string Radio::status_json() {
   else o << ",\"video\":{\"locked\":" << (!_vstats.acquiring && _vstats.lock_recent > 0.5f ? "true" : "false")
     << ",\"lock\":" << _vstats.lock_recent << ",\"std\":" << jstr(_vstats.std_name) << ",\"fps\":" << _fps
     << ",\"acquisitions\":" << _vstats.acquisitions << ",\"losses\":" << _vstats.losses
-    << ",\"rephases\":" << _vstats.rephases << ",\"clicks_repaired\":" << _vstats.clicks_repaired
+    << ",\"rephases\":" << _vstats.rephases << ",\"gaps_bridged\":" << _vstats.gaps_filled << ",\"gaps\":" << _vstats.vgaps
+    << ",\"second_opinions\":" << _vstats.second_opinions << ",\"auto_rate\":" << _auto_rate_now.load()
+    << ",\"clicks_repaired\":" << _vstats.clicks_repaired
     << ",\"lines_kept\":" << _vstats.lines_kept << ",\"colour\":" << (_vstats.colour ? "true" : "false") << ",\"wide\":" << _vstats.wide << "}";
   {
     const auto &d = _comb_status.s;

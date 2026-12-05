@@ -22,14 +22,23 @@ scripts/setup-msys2.sh
 step "2/6 kepyur and its patches"
 git submodule update --init "$K"
 PATCHES=(patches/kepyur-00*.patch)
-if git -C "$K" diff --quiet -- native; then
-  for p in "${PATCHES[@]}"; do echo "  $p"; git -C "$K" apply "../../$p"; done
-elif git -C "$K" apply --reverse --check "../../${PATCHES[-1]}" 2>/dev/null; then
-  echo "in place"
+# how many of them are in already: none on a clean tree; else the last one that comes off again (a pull can bring
+# new ones: those go on top)
+DONE=-1
+if git -C "$K" diff --quiet -- native && [ -z "$(git -C "$K" status --porcelain -- native)" ]; then
+  DONE=0
 else
-  echo "third_party/kepyur has changes that are not these patches: git -C third_party/kepyur checkout -- native, then run this again"
+  for ((j = ${#PATCHES[@]}; j >= 1; j--)); do
+    if git -C "$K" apply --reverse --check "../../${PATCHES[j-1]}" 2>/dev/null; then DONE=$j; break; fi
+  done
+fi
+if [ "$DONE" -lt 0 ]; then
+  echo "third_party/kepyur has changes that are not these patches:"
+  echo "  git -C third_party/kepyur checkout -- native && git -C third_party/kepyur clean -fd -- native, then run this again"
   exit 1
 fi
+for ((j = DONE; j < ${#PATCHES[@]}; j++)); do echo "  ${PATCHES[j]}"; git -C "$K" apply "../../${PATCHES[j]}"; done
+[ "$DONE" -eq ${#PATCHES[@]} ] && echo "in place"
 
 step "3/6 wifi-sdr, devourer, libusb (from the $REL release source package)"
 if grep -qs "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h" && [ -f "$K/third_party/libusb/configure.ac" ]; then

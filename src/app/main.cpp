@@ -76,6 +76,7 @@ bool g_headless = true;
 #endif
 #include "feed_server.h"
 #include "perf.h"
+#include "keep_awake.h"
 #include "log.h"
 #include "radio.h"
 #include "spectrum.h"
@@ -1803,11 +1804,13 @@ void poll_status() {
     refresh_adapters();  // no-op while one is still running
   }
   wsdr::set_usb3_recovery(g_settings.usb3_recovery);  // read by each receiver at its next stream start
+  bool watching = false;  // any receiver watching video: the PC kept awake (keep_awake.h)
   for (int i = 1; i <= kMaxSlots; i++) {
     Slot *s = g_app.slots[i].get();
     if (!s) continue;
     if (s->rx.radio && !s->rx.opening) {
       s->rx.status = s->rx.radio->status_json();
+      if (jstr(s->rx.status, "mode") == "watch") watching = true;
       s->rx.radio->set_hd(g_settings.hd);  // HD picture (a radio can move between slots: set every tick)
       s->rx.radio->set_sharp_osd(g_settings.sharp_osd);
       s->rx.radio->set_battery(g_settings.battery);
@@ -1822,6 +1825,15 @@ void poll_status() {
     }
     update_wide(i);
     publish_info(i);
+  }
+  {
+    static bool was = false;
+    if (watching != was) {
+      was = watching;
+      KP_LOGI("power: %s", watching ? "watching video: the PC kept awake (no sleep, screen on, not throttled)"
+                                    : "no video watched: the PC may sleep again");
+    }
+    arx::power::keep_awake(watching);
   }
   if (g_app.scanner.radio && !g_app.scanner.opening) {
     g_app.scanner.status = g_app.scanner.radio->status_json();

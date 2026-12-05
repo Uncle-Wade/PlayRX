@@ -140,6 +140,7 @@ private:
     double t_s;  // arrival (steady clock, s)
   };
   void measure(const Bank &b);  // levels + spectrum (DSP thread, watch mode)
+  void measure(const Bank &b, double pa, double pb);  // ... with each path's summed power already worked out
   void dsp_loop();
   void decode_loop();
   void on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, double fs, double centre, double shift);
@@ -150,6 +151,8 @@ private:
   void scan_step_done();
   void unpack(const Bank &b, std::vector<cf> &out);
   void unpack_b(const Bank &b, std::vector<cf> &out);  // path B
+  // path A into _iq, path B into _iqb (when want_b) and each path's summed power (measure), in one pass
+  void unpack_ab(const Bank &b, bool want_b, double &pa, double &pb);
 
   FrameSink _frames;
   LineSink _lines;
@@ -186,7 +189,8 @@ private:
     std::vector<float> d;
     std::vector<uint8_t> bad;  // sparkle repair marks (empty when it is off)
     double t_s = 0;            // when its bank arrived from USB (steady clock, s)
-    bool gap = false;          // samples were lost just before this block (decoder: FrontEnd::gap)
+    bool gap = false;          // samples were lost just before this block (decoder: FrontEnd::gap) ...
+    uint64_t lost = 0;         // ... this many at the decoder's rate (0: not known)
   };
   std::thread _decoder;
   std::mutex _dqm;
@@ -195,6 +199,14 @@ private:
   std::vector<std::vector<float>> _dpool;
   std::atomic<uint64_t> _ddropped{0};
   double _dload = 0;
+  std::atomic<float> _dload_now{0};  // _dload, for the DSP thread
+  // Decoding falling behind (a slow or throttled PC, the video heavier than it can take): fewer fields drawn for a
+  // while (PictureOpts::rate, as the battery saver's), so the picture stays whole instead of samples being dropped.
+  // DSP thread.
+  int _auto_rate = 0;
+  int64_t _auto_changed_ms = 0, _auto_busy_ms = 0;
+  std::atomic<int> _auto_rate_now{0};
+  void auto_rate_tick(size_t queued, bool dropped);
 
   // DSP-thread state
   uint64_t _epoch_seen = ~0ull;
@@ -219,6 +231,7 @@ private:
   uint64_t _cap_last_seq = 0;
   uint64_t _dsp_last_seq = 0;  // the last bank demodulated, to spot banks lost before it
   bool _dgap = false;          // ... and a gap the next decode block must carry (one dropped from the decode queue)
+  uint64_t _dlost = 0;         // ... how many samples it is (0: not known)
   std::vector<std::complex<int16_t>> _cap;
   size_t _cap_need = 0;
   double _cap_centre = 0;

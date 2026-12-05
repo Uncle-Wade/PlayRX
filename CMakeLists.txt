@@ -101,6 +101,10 @@ endif()
 #   PlayRX_sim  the same with virtual adapters and transmitters (src/sim), for trying it without hardware
 set(SIM_SOURCES src/sim/sim_receiver.cpp src/sim/sim_adapters.cpp)
 
+# The radio's sample work (unpacking the banks, the two antennas' combining) at -O3 everywhere, like kepyur_dsp:
+# GCC's -O2 vectorises only loops that need no tail, and these are what keeps the DSP thread up with the stream.
+set_source_files_properties(src/radio/radio.cpp src/radio/combine.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+
 # ---------------------------------------------------------------------------------------------------- Windows
 if(WIN32)
   set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp
