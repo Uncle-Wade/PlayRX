@@ -354,7 +354,8 @@ views.live = (el, arg) => {
       t.querySelector('.tile-msg').textContent = weak ? '' : msg;
       const r = raceOf(s.slot);
       const llPill = S.state?.lowlat?.slot === s.slot ? ' <span class="pill pill-accent plain" title="Also in the low latency window">LOW LATENCY</span>' : '';
-      const foot = s.state === 'locked' ? `<span class="pill pill-good">${s.fps} fps</span>${llPill}` : weak ? '<span class="pill pill-warn" title="The receiver is not locked onto this picture: move closer, or check the channel">Weak signal</span>' : '';
+      const busy = s.busy > 0 ? ' <span class="pill pill-warn" title="The PC can\'t keep up with decoding every picture just now (on battery, hot, or busy): it draws fewer instead of losing pieces of the signal, and goes back to 60 once it keeps up. Settings → Picture → Keep up on a busy PC">PC busy</span>' : '';
+      const foot = s.state === 'locked' ? `<span class="pill pill-good">${s.fps} fps</span>${busy}${llPill}` : weak ? '<span class="pill pill-warn" title="The receiver is not locked onto this picture: move closer, or check the channel">Weak signal</span>' : '';
       const fe = t.querySelector('.tile-foot');
       if (fe.innerHTML !== foot) fe.innerHTML = foot;
     }
@@ -762,6 +763,12 @@ views.settings = (el, arg) => {
         ~5 ms instead of every 0.4 ms, so the processor can drop into its deepest sleep in between (a few ms more delay).
         The low latency window always gets every picture. Applies straight away.</div></div>
         <select class="select" data-s="battery"><option value="0">Off</option><option value="1">Light</option><option value="2">30 fps</option><option value="3">Max</option></select></div>
+      <div class="setting"><div><div class="setting-t">Keep up on a busy PC <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">When the PC can't decode every picture in time (a laptop on battery, hot, or busy with something
+        else), it draws 30 pictures a second instead of 60 (15 if that's still too many) rather than losing pieces of the
+        signal, which tears the picture and makes it lose its place. Back to 60 by itself once the PC keeps up for 10 s; the
+        feed shows <b>PC busy</b> meanwhile. Off: always 60, whatever the PC can do. Never in the low latency window.</div></div>
+        <input type="checkbox" class="switch" data-s="auto_fps"></div>
       <div class="setting"><div><div class="setting-t">Sharp OSD</div>
         <div class="setting-d">Crisper OSD text. Where the picture is holding still (the OSD, mostly), the lines between each half-picture's
         lines are the real lines from the other half instead of being filled in, so letters and numbers keep their full height detail;

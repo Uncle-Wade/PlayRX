@@ -156,6 +156,10 @@ size_t Radio::batch_banks(double fs, size_t bytes) {
   return per > 0 ? std::max<size_t>(1, static_cast<size_t>(0.005 / per)) : 1;
 }
 void Radio::set_more_cores(bool on) { g_more_cores = on; }
+namespace {
+std::atomic<bool> g_auto_fps{true};
+}
+void Radio::set_auto_fps(bool on) { g_auto_fps = on; }
 bool Radio::more_cores() { return g_more_cores.load(std::memory_order_relaxed); }
 
 void Radio::close() {
@@ -1034,22 +1038,26 @@ void Radio::decode_loop() {
 // Decoding behind: the blocks waiting for the decoding thread (queued: each a bank, ~0.4 ms at 20 MS/s), its busy
 // share over the last second (_dload_now) and blocks dropped from its queue. Behind is over ~10 ms of blocks waiting
 // for 0.3 s on end (a burst while the decoder acquires, or at a stream's start, is over far sooner), 90 % busy, or
-// blocks dropped: at 128 waiting, or with low latency over 40 a second (it drops whatever is 8 ms old). Then a step
+// blocks dropped (128 waiting). Never with low latency, nor with Settings -> Keep up on a busy PC off. Then a step
 // to fewer fields drawn (every field -> 30/25 a second -> one in four), at most one step a second; and back a step
 // once it has been under 45 % busy, with no backlog, for 10 s (at the step below that is under ~70-90 %).
 void Radio::auto_rate_tick(size_t queued, bool dropped) {
   const int64_t t = now_ms();
   const float load = _dload_now.load(std::memory_order_relaxed);
+  // switched off, or low latency (which wants every field, and drops what is old instead): every field
+  if (!g_auto_fps.load(std::memory_order_relaxed) || _lowlat.load(std::memory_order_relaxed)) {
+    if (_auto_rate != 0) KP_LOGI("radio: every field drawn again (%s)", _lowlat.load() ? "low latency" : "Keep up on a busy PC is off");
+    _auto_rate = 0;
+    _auto_rate_now.store(0, std::memory_order_relaxed);
+    _auto_q_since_ms = 0;
+    return;
+  }
   if (queued > 24) {
     if (_auto_q_since_ms == 0) _auto_q_since_ms = t;
   } else {
     _auto_q_since_ms = 0;
   }
-  if (t - _auto_drop_t0_ms >= 1000) _auto_drop_t0_ms = t, _auto_drops = 0;
-  if (dropped) _auto_drops++;
-  const bool lowlat = _lowlat.load(std::memory_order_relaxed);
-  const bool behind = load > 0.9f || (_auto_q_since_ms != 0 && t - _auto_q_since_ms >= 300) ||
-                      (dropped && (!lowlat || _auto_drops > 40));
+  const bool behind = load > 0.9f || (_auto_q_since_ms != 0 && t - _auto_q_since_ms >= 300) || dropped;
   if (behind || load > 0.45f || _auto_q_since_ms != 0) _auto_busy_ms = t;
   int r = _auto_rate;
   if (behind && r < 2 && t - _auto_changed_ms >= 1000) r++;
