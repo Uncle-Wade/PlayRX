@@ -1036,7 +1036,7 @@ void Radio::decode_loop() {
 // for 0.3 s on end (a burst while the decoder acquires, or at a stream's start, is over far sooner), 90 % busy, or
 // blocks dropped: at 128 waiting, or with low latency over 40 a second (it drops whatever is 8 ms old). Then a step
 // to fewer fields drawn (every field -> 30/25 a second -> one in four), at most one step a second; and back a step
-// once it has been under 45 % busy and caught up for 10 s (at the step below that is under ~70-90 %).
+// once it has been under 45 % busy, with no backlog, for 10 s (at the step below that is under ~70-90 %).
 void Radio::auto_rate_tick(size_t queued, bool dropped) {
   const int64_t t = now_ms();
   const float load = _dload_now.load(std::memory_order_relaxed);
@@ -1050,7 +1050,7 @@ void Radio::auto_rate_tick(size_t queued, bool dropped) {
   const bool lowlat = _lowlat.load(std::memory_order_relaxed);
   const bool behind = load > 0.9f || (_auto_q_since_ms != 0 && t - _auto_q_since_ms >= 300) ||
                       (dropped && (!lowlat || _auto_drops > 40));
-  if (behind || queued > 4 || load > 0.45f) _auto_busy_ms = t;
+  if (behind || load > 0.45f || _auto_q_since_ms != 0) _auto_busy_ms = t;
   int r = _auto_rate;
   if (behind && r < 2 && t - _auto_changed_ms >= 1000) r++;
   else if (r > 0 && t - _auto_busy_ms >= 10000 && t - _auto_changed_ms >= 10000) r--;
