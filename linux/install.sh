@@ -115,12 +115,28 @@ JOBS=$(nproc 2>/dev/null || echo 2)
 TARGETS="PlayRX"
 [ "$SIM" = 1 ] && TARGETS="$TARGETS PlayRX_sim gen_testsignal"
 # a Raspberry Pi: compile for its exact processor (the decoder runs noticeably faster than a generic ARM build). A PC
-# (x86-64) likewise for its own (AVX2, FMA ... where it has them): it is built here for this computer alone, and
-# demodulating and decoding then take ~20 % less CPU for the same picture.
+# (x86-64) with AVX2 and FMA: for that level, x86-64-v3 (Intel since 2013, AMD since 2015, every Ryzen): demodulating
+# and decoding take ~17 % less CPU for the same picture. A level, not this exact processor (-march=native), so the
+# program runs on any computer of that level it is copied to; a processor without AVX2 gets the generic build.
 FLAGS=""
 [ -n "$CPU" ] && FLAGS="-mcpu=$CPU"
-[ -z "$CPU" ] && [ "$(uname -m)" = x86_64 ] && CPU=native && FLAGS="-march=native"
-say "   ${MODEL:-$(uname -m)}; compiling for $([ "$CPU" = native ] && echo "this computer's processor" || echo "${CPU:-this kind of processor}") with $JOBS job(s)"
+if [ -z "$CPU" ] && [ "$(uname -m)" = x86_64 ]; then
+  V3=0
+  for ld in /lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2; do
+    [ -x "$ld" ] && "$ld" --help 2>/dev/null | grep -q "x86-64-v3 (supported" && V3=1 && break
+  done
+  if [ "$V3" = 0 ] && ! /lib64/ld-linux-x86-64.so.2 --help 2>/dev/null | grep -q "x86-64-v"; then
+    # (a C library too old to say: the processor's own flags)
+    V3=1
+    for f in avx avx2 bmi1 bmi2 f16c fma movbe xsave; do grep -qw "$f" /proc/cpuinfo || V3=0; done
+  fi
+  # (and a compiler that knows the level: GCC 11 / Clang 12 or newer)
+  if [ "$V3" = 1 ] && echo 'int main() { return 0; }' | c++ -march=x86-64-v3 -x c++ - -o /dev/null 2>/dev/null; then
+    CPU=x86-64-v3
+    FLAGS="-march=x86-64-v3"
+  fi
+fi
+say "   ${MODEL:-$(uname -m)}; compiling for $([ "$CPU" = x86-64-v3 ] && echo "x86-64-v3 (AVX2, FMA)" || echo "${CPU:-this kind of processor}") with $JOBS job(s)"
 WIN_OPT=OFF
 [ "$WINDOW" = 1 ] && WIN_OPT=ON
 cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS" \
