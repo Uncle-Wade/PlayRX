@@ -123,6 +123,15 @@ The **Log** page in the web UI shows the same log.
 Get the new source archive (step 2) and run `bash linux/install.sh` in the new folder. It stops the service,
 installs the new version and starts it again. Your settings stay. The old source folder can be deleted.
 
+A git clone: in its folder,
+
+```bash
+git pull && bash linux/install.sh
+```
+
+Either way, Play RX is closed first if it is open (reopen it afterwards). Only one Play RX runs at a time: starting it
+again while it is open brings its window to the front.
+
 ## Uninstalling
 
 ```bash

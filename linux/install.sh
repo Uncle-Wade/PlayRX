@@ -102,8 +102,13 @@ getent group plugdev >/dev/null 2>&1 || sudo groupadd -r plugdev >>"$LOG" 2>&1 |
 sudo usermod -aG plugdev "$ME" >>"$LOG" 2>&1 || true
 # the app (not the service, which has its own permission): the radio threads may raise their priority, so USB never
 # misses the adapter's tiny buffer (takes effect at the next login)
+RELOGIN=0
 if [ "$PI" = 0 ]; then
   echo "@plugdev - nice -10" | sudo tee /etc/security/limits.d/90-play-rx.conf >/dev/null
+  # (this login session doesn't have it yet: it, or plugdev itself, came after it began)
+  NICE_LIM=$(ulimit -e 2>/dev/null || echo 0)
+  [ "$NICE_LIM" = unlimited ] && NICE_LIM=40
+  [ "$NICE_LIM" -ge 30 ] 2>/dev/null && id -nG | grep -qw plugdev || RELOGIN=1
 fi
 
 say "== 4/7 build (2-5 minutes on a PC, 10-20 minutes on a Raspberry Pi)"
@@ -196,6 +201,7 @@ if [ "$PI" = 0 ] && [ "$SERVICE" = 0 ]; then
   say "Start it from the applications menu: Play RX (or in a terminal: $DEST/play-rx)."
   [ "$WINDOW" = 0 ] && say "No window on this computer (WebKitGTK missing): open http://localhost:8090/ in a browser once it runs."
   say "Closing the window quits it. Other devices: http://<this-computer>:8090/ with Settings > Network on."
+  [ "$RELOGIN" = 1 ] && say "Once: log out and back in (or restart) before using it, so its radio threads may raise their priority."
 else
   say "Open it in a browser:"
   say "   on this computer:   http://localhost:8090/"

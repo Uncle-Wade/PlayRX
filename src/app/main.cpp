@@ -29,6 +29,13 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <arpa/inet.h>   // (one Play RX at a time: the second asks the first to show its window)
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#endif
 #include "engine_loop.h"
 #ifdef __APPLE__
 #include "mac_window.h"
@@ -91,6 +98,9 @@ bool g_headless = true;
 // the app window on a Linux desktop (WebKitGTK). After the other headers: GTK brings in X11's, whose macros (None,
 // Status, Bool ...) would break devourer's enums; dropped again for the rest of this file.
 #include "webview/webview.h"
+// the window while it is open (one Play RX at a time: another one started asks this one to show it, /api/raise)
+std::atomic<webview::webview *> g_win{nullptr};
+std::atomic<void *> g_win_top{nullptr};
 #undef None
 #undef Status
 #undef Bool
@@ -2525,6 +2535,14 @@ bool api(const std::string &method, const std::string &full, const std::string &
     out = g_timing.config_json(n);
     return true;
   }
+#if defined(__linux__) && defined(ARX_LINUX_WINDOW)
+  if (post && path == "/api/raise") {  // Play RX started again: this one's window to the front instead
+    if (webview::webview *p = g_win.load())
+      p->dispatch([] { if (void *t = g_win_top.load()) gtk_window_present(GTK_WINDOW(t)); });
+    out = "{}";
+    return true;
+  }
+#endif
   if (get && path == "/api/perf") {  // where the CPU goes: each named thread's share of a core (the Log page)
     out = arx::perf::json();
     return true;
@@ -2869,6 +2887,31 @@ int main(int argc_in, char **argv_in) {
   kp::set_log_sink(log_sink);
 #ifdef __linux__
   {
+    // One Play RX at a time (for this user's data folder; the simulator keeps its own): a second one would fight the
+    // first over the adapters (its start-up even asks them to switch to USB 3 again), its port and its log. It asks
+    // the one running to show its window, and goes. The lock goes with the process, a crash too.
+    const int fd = open((data_dir() / (g_app.sim ? "play-rx-sim.lock" : "play-rx.lock")).c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) != 0) {
+      std::fprintf(stderr, "%s is already running (http://localhost:%d/): showing its window instead\n", kProduct, g_app.port);
+      const int sk = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+      sockaddr_in a{};
+      a.sin_family = AF_INET;
+      a.sin_port = htons(static_cast<uint16_t>(g_app.port));
+      a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      if (sk >= 0 && connect(sk, reinterpret_cast<sockaddr *>(&a), sizeof a) == 0) {
+        const char req[] = "POST /api/raise HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        if (send(sk, req, sizeof req - 1, MSG_NOSIGNAL) > 0) {
+          char buf[256];
+          (void)!recv(sk, buf, sizeof buf, 0);
+        }
+      }
+      if (sk >= 0) close(sk);
+      std::fflush(stderr);
+      _exit(0);  // (not return: some globals have started threads, which a normal exit would pull the rug from)
+    }
+    // (fd stays open: the lock is held until the process ends)
+  }
+  {
     const auto lf = data_dir() / "log.txt";
     std::error_code ec;
     std::filesystem::rename(lf, data_dir() / "log.prev.txt", ec);
@@ -3048,6 +3091,8 @@ int main(int argc_in, char **argv_in) {
     // app shuts down in order as on the other systems; closing the window quits.
     GtkWindow *top = GTK_WINDOW(w.window().value());
     gtk_window_set_default_size(top, 1440, 900);
+    g_win_top = top;
+    g_win = &w;
     static std::atomic<webview::webview *> s_w{&w};
     std::thread([] {
       sigset_t set;
@@ -3098,6 +3143,7 @@ int main(int argc_in, char **argv_in) {
     w.run();
 #ifdef __linux__
     s_w = nullptr;
+    g_win = nullptr;
 #endif
   } catch (const std::exception &e) {
     KP_LOGE("window: %s", e.what());
