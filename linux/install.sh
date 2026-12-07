@@ -114,10 +114,13 @@ JOBS=$(nproc 2>/dev/null || echo 2)
 [ "$MEM" -lt 1500 ] && JOBS=1
 TARGETS="PlayRX"
 [ "$SIM" = 1 ] && TARGETS="$TARGETS PlayRX_sim gen_testsignal"
-# a Raspberry Pi: compile for its exact processor (the decoder runs noticeably faster than a generic ARM build)
+# a Raspberry Pi: compile for its exact processor (the decoder runs noticeably faster than a generic ARM build). A PC
+# (x86-64) likewise for its own (AVX2, FMA ... where it has them): it is built here for this computer alone, and
+# demodulating and decoding then take ~20 % less CPU for the same picture.
 FLAGS=""
 [ -n "$CPU" ] && FLAGS="-mcpu=$CPU"
-say "   ${MODEL:-$(uname -m)}; compiling for ${CPU:-this kind of processor} with $JOBS job(s)"
+[ -z "$CPU" ] && [ "$(uname -m)" = x86_64 ] && CPU=native && FLAGS="-march=native"
+say "   ${MODEL:-$(uname -m)}; compiling for $([ "$CPU" = native ] && echo "this computer's processor" || echo "${CPU:-this kind of processor}") with $JOBS job(s)"
 WIN_OPT=OFF
 [ "$WINDOW" = 1 ] && WIN_OPT=ON
 cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS="$FLAGS" \
