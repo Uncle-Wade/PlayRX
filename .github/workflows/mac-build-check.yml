@@ -1,0 +1,33 @@
+# Temporary: builds KEPYUR-REWRITE on macOS (Apple silicon) the way a user does (mac/build.sh) and runs the
+# simulator. On a throwaway branch; deleted afterwards.
+name: mac-build-check
+on: push
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: mac/build.sh --sim
+        run: |
+          bash mac/build.sh --sim > build-out.txt 2>&1 || {
+            { grep -nE "error:|FAILED|Error|undefined|BUILD FAILED" build-mac.log | head -8; } | while IFS= read -r l; do echo "::error::$l"; done
+            grep -nE "error:" -A3 build-mac.log | head -40 | tr '\n' '|' | sed 's/^/::warning::/'; echo
+            exit 1; }
+          tail -12 build-out.txt | sed 's/^/::notice::/'
+      - name: simulator run
+        run: |
+          mkdir -p rec
+          build/mac.noindex/gen_testsignal rec/sim_R1 --mhz 5658 --label R1
+          APP="build/mac.noindex/apps/Play RX Sim.app/Contents/MacOS/Play RX Sim"
+          "$APP" > sim.log 2>&1 &
+          PID=$!
+          sleep 12
+          curl -s localhost:8090/api/state | head -c 200 | sed 's/^/::notice::state /'
+          curl -s -X POST -H 'Content-Type: application/json' -d '{"name":"","mhz":5658,"channel":"R1"}' localhost:8090/api/pilots
+          sleep 15
+          curl -s localhost:8090/api/state | python3 -c "import json,sys; s=json.load(sys.stdin); print([ (x['slot'], x.get('lock'), x.get('fps')) for x in s['slots'] if x.get('used')])" | sed 's/^/::notice::slots /'
+          pmset -g assertions | grep -i "play rx" | sed 's/^/::notice::pmset /' || echo "::warning::no Play RX power assertion seen"
+          kill $PID; sleep 3
+          grep -E "power:|status: watch|Mac|window|ERROR| E " sim.log | head -20 | sed 's/^/::notice::log /'
+          ls -la "build/mac.noindex/apps" | sed 's/^/::notice::apps /'
