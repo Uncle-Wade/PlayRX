@@ -109,7 +109,7 @@ set_source_files_properties(src/radio/radio.cpp src/radio/combine.cpp PROPERTIES
 if(WIN32)
   set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/platform/win_libusb_env.cpp src/stream/live_out.cpp
-                 src/stream/rtmp.cpp src/stream/live_encoder_win.cpp src/vcam/vcam_writer.cpp src/lowlat/lowlat_win.cpp src/capture/capture_win.cpp
+                 src/stream/rtmp.cpp src/stream/live_encoder_win.cpp src/stream/dvr_win.cpp src/vcam/vcam_writer.cpp src/lowlat/lowlat_win.cpp src/capture/capture_win.cpp
                  src/capture/net_feed.cpp)
   set(APP_INCLUDES src/capture src/vcam src/lowlat src/stream src/platform src/radio src/feeds src/sim src/timing)
   # the window: WebView2 through webview (header-only, MSYS2 mingw-w64-ucrt-x86_64-webview)

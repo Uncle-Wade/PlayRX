@@ -79,6 +79,9 @@ bool g_headless = true;
 #include "live_out.h"
 #ifdef _WIN32
 #include "vcam_writer.h"
+#ifdef _WIN32
+#include "dvr.h"
+#endif
 #include "lowlat.h"
 #endif
 #include "feed_server.h"
@@ -297,6 +300,7 @@ struct Settings {
   bool ts_on = false;
   std::string ts_host = "127.0.0.1";
   int ts_port = 19301, ts_fps = 30, ts_kbps = 2500;
+  int dvr_kbps = 16000;  // DVR: H.264 bitrate (dvr.h)
   int vcam_mask = 0;  // virtual cameras other programs list: bit n = "<product> Pilot n" (none until switched on)
   bool ts_bars = false;  // the 4:3 picture with black bars in the 16:9 stream (off: filling it; Trackside's 4:3 views)
   std::string obs_pass;  // handed only to the app window (a bound function), never over HTTP
@@ -400,6 +404,9 @@ const bool g_signals_blocked = [] {
 #endif
 arx::FeedServer g_feeds;
 arx::LiveOut g_live;  // FPV Trackside / RTMP: every pilot's video as a stream
+#ifdef _WIN32
+arx::Dvr g_dvr;  // recording a pilot's picture to an MP4 file (dvr.h)
+#endif
 #ifdef _WIN32
 arx::VCamWriter g_vcam;  // virtual cameras: every pilot as its own video device ("Play League Pilot 1" ...)
 arx::LowLatWindow g_lowlat;  // low latency mode: one pilot in its own Direct3D window, drawn line by line
@@ -644,7 +651,7 @@ void save_settings() {
   const Settings &s = g_settings;
   std::ostringstream f;
   f << "# AnalogRX settings\nbands=" << s.bands << "\nlan=" << s.lan << "\nguided=" << s.guided << "\nauto_gate=" << s.auto_gate << "\npasses=" << s.passes
-    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
+    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\ndvr_kbps=" << s.dvr_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
     << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_sources=" << s.obs_sources << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
     << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync << "\nrh_skip=" << s.rh_skip
@@ -747,6 +754,8 @@ void load_settings() {
       g_settings.ts_bars = v == "1";
     } else if (k == "ts_kbps") {
       g_settings.ts_kbps = std::clamp(std::atoi(v.c_str()), 300, 20000);
+    } else if (k == "dvr_kbps") {
+      g_settings.dvr_kbps = std::clamp(std::atoi(v.c_str()), 4000, 50000);
     } else if (k == "obs_url") {
       if (!v.empty()) g_settings.obs_url = v;
     } else if (k == "obs_pass") {
@@ -796,7 +805,7 @@ std::string settings_json() {
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
     << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << b(s.diversity) << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << b(s.auto_fps) << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on) << ",\"obs_sources\":" << b(s.obs_sources)
-    << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
+    << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"dvr_kbps\":" << s.dvr_kbps << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
     << ",\"scene_race\":" << q(s.scene_race) << ",\"scene_results\":" << q(s.scene_results)
     << ",\"rh_on\":" << b(s.rh_on)
@@ -842,6 +851,7 @@ void apply_settings(const std::string &body) {
     kp::set_steady_lines(s.steady_lines);
     KP_LOGI("steady lines %s", s.steady_lines ? "on" : "off");
   }
+  if (jhas(body, "dvr_kbps")) s.dvr_kbps = std::clamp(static_cast<int>(jnum(body, "dvr_kbps")), 4000, 50000);
   if (jhas(body, "auto_fps")) {
     s.auto_fps = jbool(body, "auto_fps");
     kp::Radio::set_auto_fps(s.auto_fps);
@@ -1122,6 +1132,7 @@ void slot_frame(int n, const uint8_t *bgrx, int w, int h) {
   g_feeds.push(n, pic, w, h);
   g_live.frame(n, bgrx, w, h, wide);  // the same for the Trackside stream (only when it is on)
 #ifdef _WIN32
+  g_dvr.frame(n, bgrx, w, h, wide);  // the DVR (only while slot n records: a copy, its own thread does the rest)
   g_vcam.frame(n, pic, w, h);  // the virtual camera (a copy into shared memory)
 #endif
 }
@@ -1822,6 +1833,10 @@ void poll_status() {
     refresh_adapters();  // no-op while one is still running
   }
   wsdr::set_usb3_recovery(g_settings.usb3_recovery);  // read by each receiver at its next stream start
+#ifdef _WIN32
+  for (int i = 1; i <= kMaxSlots; i++)
+    if (g_dvr.recording(i) && !active(i)) g_dvr.stop(i);  // its feed removed: the recording finished
+#endif
   bool acquired = false;  // any receiver with a signal acquired: the computer kept awake (keep_awake.h)
   for (int i = 1; i <= kMaxSlots; i++) {
     Slot *s = g_app.slots[i].get();
@@ -1849,6 +1864,9 @@ void poll_status() {
     // leave the computer to sleep as usual. Held a minute past the last signal: a quad that browns out (its VTX
     // restarting), a crash, a channel change or an adapter opened again is not a moment for the screen to go off.
     static int64_t last_signal = INT64_MIN / 2;
+#ifdef _WIN32
+    for (int i = 1; i <= kMaxSlots; i++) acquired = acquired || g_dvr.recording(i);  // (and while recording)
+#endif
     if (acquired) last_signal = now_ms();
     const bool awake = now_ms() - last_signal < 60000;
     static bool was = false;
@@ -2379,6 +2397,12 @@ std::string state_json() {
     std::lock_guard<std::mutex> l(g_log.m);
     o << "]},\"log_seq\":" << g_log.seq << ",\"trackside\":" << g_live.status_json()
 #ifdef _WIN32
+      << ",\"dvr\":" << g_dvr.status_json()
+#else
+      << ",\"dvr\":{\"supported\":false}"
+#endif
+     
+#ifdef _WIN32
     << ",\"vcam\":{\"supported\":true,\"error\":" << q(g_vcam.error()) << "}"
 #else
     << ",\"vcam\":{\"supported\":false,\"error\":\"\"}"
@@ -2638,6 +2662,44 @@ bool api(const std::string &method, const std::string &full, const std::string &
       status = "404 Not Found";
       out = "{\"error\":\"Low latency mode is Windows only\"}";
 #endif
+    };
+  } else if (post && path == "/api/dvr") {  // {"slot": n, "on": true/false}: record slot n's picture to a file, or stop
+    fn = [&] {
+#ifdef _WIN32
+      const int n = static_cast<int>(jnum(body, "slot"));
+      const Slot *sl = n >= 1 && n <= kMaxSlots ? g_app.slots[n].get() : nullptr;
+      if (!sl || !active(n)) {
+        status = "400 Bad Request";
+        out = "{\"error\":\"no such feed\"}";
+        return;
+      }
+      if (jbool(body, "on")) {
+        std::string err;
+        const std::string ch = sl->ch().empty() ? num(sl->mhz, 0) + " MHz" : sl->ch();
+        if (!g_dvr.start(n, sl->name + " " + ch, g_settings.dvr_kbps, err)) {
+          status = "500 Internal Server Error";
+          out = "{\"error\":" + q(err) + "}";
+          return;
+        }
+        KP_LOGI("dvr: pilot %d (%s) recording to %s", n, sl->name.c_str(), g_dvr.folder().c_str());
+      } else {
+        g_dvr.stop(n);
+      }
+      out = g_dvr.status_json();
+#else
+      status = "404 Not Found";
+      out = "{\"error\":\"The DVR is Windows only for now\"}";
+#endif
+    };
+  } else if (post && path == "/api/dvr/open") {  // the DVR's folder in Explorer
+    fn = [&] {
+#ifdef _WIN32
+      const std::string d = g_dvr.folder();
+      std::error_code ec;
+      std::filesystem::create_directories(std::filesystem::u8path(d), ec);
+      ShellExecuteW(nullptr, L"open", std::filesystem::u8path(d).wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+      out = "{}";
     };
   } else if (path == "/api/settings") {
     fn = [&, post] {
@@ -3180,6 +3242,9 @@ int main(int argc_in, char **argv_in) {
   for (int i = 1; i <= kMaxSlots; i++)
     if (g_app.slots[i]) release(g_app.slots[i]->rx);
   release(g_app.scanner);
+#ifdef _WIN32
+  g_dvr.stop_all();  // recordings finished (their files closed properly)
+#endif
   g_live.stop();  // the Trackside streams
 #ifdef _WIN32
   g_vcam.stop();

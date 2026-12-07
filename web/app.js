@@ -266,6 +266,7 @@ views.live = (el, arg) => {
   let stream = null, streamKey = '';  // one WebSocket for every tile, reopened when the pilots change
   const tileHtml = n => `<canvas></canvas><div class="tile-cap"><span class="tile-n">${n}</span><span class="tile-name"></span><span class="tile-ch"></span></div>
     <div class="tile-ctl"><select class="select tile-sel" title="Channel"></select>
+      <button class="btn btn-icon tile-rec" hidden title="Record this feed (DVR)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6" fill="currentColor"/></svg></button>
       <button class="btn btn-icon tile-fs" title="Full screen (Esc to leave)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div>
     <div class="tile-laps"></div><div class="tile-msg"></div><div class="tile-foot"></div>`;
 
@@ -331,6 +332,14 @@ views.live = (el, arg) => {
           try { await post(`/api/pilots/${s.slot}`, ch); toast(`Feed ${s.slot} → ${ch.channel}`); await pollState(); }
           catch { toast('Could not change the channel'); }
         };
+        t.querySelector('.tile-rec').onclick = async () => {
+          const on = !S.state?.dvr?.slots?.[s.slot - 1]?.on;
+          try {
+            await post('/api/dvr', {slot: s.slot, on});
+            toast(on ? `Recording feed ${s.slot} to Videos\\Play RX DVR` : `Recording of feed ${s.slot} saved in Videos\\Play RX DVR`);
+            await pollState();
+          } catch { toast('Could not start recording'); }
+        };
         t.querySelector('.tile-fs').onclick = () => {
           if (document.body.classList.contains('immersive') && focus === s.slot) { immersive(false); layout(); return; }
           if (focus !== s.slot) fsFocus = true;  // the grid comes back when full screen ends
@@ -355,7 +364,14 @@ views.live = (el, arg) => {
       const r = raceOf(s.slot);
       const llPill = S.state?.lowlat?.slot === s.slot ? ' <span class="pill pill-accent plain" title="Also in the low latency window">LOW LATENCY</span>' : '';
       const busy = s.busy > 0 ? ' <span class="pill pill-warn" title="The PC can\'t keep up with decoding every picture just now (on battery, hot, or busy): it draws fewer instead of losing pieces of the signal, and goes back to 60 once it keeps up. Settings → Picture → Keep up on a busy PC">PC busy</span>' : '';
-      const foot = s.state === 'locked' ? `<span class="pill pill-good">${s.fps} fps</span>${busy}${llPill}` : weak ? '<span class="pill pill-warn" title="The receiver is not locked onto this picture: move closer, or check the channel">Weak signal</span>' : '';
+      const dv = S.state?.dvr, rec = dv?.slots?.[s.slot - 1] || {}, recBtn = t.querySelector('.tile-rec');
+      recBtn.hidden = !dv?.supported;
+      recBtn.classList.toggle('on', !!rec.on);
+      recBtn.title = rec.on ? 'Stop recording' : 'Record this feed (DVR)';
+      const mmss = x => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
+      const recPill = rec.on ? ` <span class="pill pill-bad pill-live" title="${esc(rec.file || '')}">REC ${mmss(rec.secs || 0)} · ${Math.round(rec.mb || 0)} MB</span>`
+        : rec.state === 'error' ? ` <span class="pill pill-bad" title="${esc(rec.error || '')}">DVR error</span>` : '';
+      const foot = s.state === 'locked' ? `<span class="pill pill-good">${s.fps} fps</span>${busy}${llPill}${recPill}` : recPill ? recPill.trim() : weak ? '<span class="pill pill-warn" title="The receiver is not locked onto this picture: move closer, or check the channel">Weak signal</span>' : '';
       const fe = t.querySelector('.tile-foot');
       if (fe.innerHTML !== foot) fe.innerHTML = foot;
     }
@@ -797,6 +813,17 @@ views.settings = (el, arg) => {
         filter. Applies to every receiver straight away.</div></div>
         <input type="checkbox" class="switch" data-s="comb"></div>
     </div></div>
+    <div class="card ${S.state?.dvr?.supported ? '' : 'hidden'}" data-sec="obs" id="dvr-card"><div class="card-h"><h3>DVR</h3><div class="spacer"></div><button class="btn btn-sm" id="dvr-open">Open folder</button></div>
+      <div class="card-b" style="padding-top:0;padding-bottom:0">
+      <div class="setting"><div><div class="setting-t">Recording</div>
+        <div class="setting-d">The <b>●</b> button on a feed on the Live page records it to an MP4 file: the picture exactly as you see it,
+        all 60 pictures a second, at its full size (720 × 484, PAL 720 × 576: every line and the whole width the receiver draws).
+        It's encoded on the PC's video hardware where it has some, on a thread of its own, so the live picture keeps its 60.
+        Files go to <span class="mono" id="dvr-dir"></span>, and stay playable if the PC dies mid-recording.</div></div></div>
+      <div class="setting"><div><div class="setting-t">Quality</div>
+        <div class="setting-d">Bits per second the recording gets. High is plenty for analog video; about 120 MB a minute.</div></div>
+        <select class="select" data-s="dvr_kbps"><option value="8000">Standard (8 Mbit/s)</option><option value="16000">High (16 Mbit/s)</option><option value="30000">Max (30 Mbit/s)</option></select></div>
+    </div></div>
     <div class="card" data-sec="obs" id="ts-card"><div class="card-h"><h3>FPV Trackside</h3><div class="spacer"></div><span class="pill" id="ts-pill"></span></div>
       <div class="card-b" style="padding-top:0;padding-bottom:0">
       <div class="setting"><div><div class="setting-t">Send the video feeds to FPV Trackside</div>
@@ -882,6 +909,9 @@ views.settings = (el, arg) => {
   const lan = $('#lan', el);
   lan.checked = s.lan;
   lan.onchange = async () => { S.settings = await post('/api/settings', {lan: lan.checked}); show(); toast('Restart the app to apply'); };
+  const dvrDir = $('#dvr-dir', el);
+  if (dvrDir) dvrDir.textContent = S.state?.dvr?.folder || 'Videos\\Play RX DVR';
+  $('#dvr-open', el)?.addEventListener('click', () => post('/api/dvr/open', {}).catch(() => toast('Could not open the folder')));
   // ---- FPV Trackside card: each pilot's stream and how it is doing
   const tsShow = () => {
     const t = S.state?.trackside, pill = $('#ts-pill', el), list = $('#ts-list', el);

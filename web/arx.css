@@ -247,6 +247,8 @@ select option, select optgroup { background: var(--surface-2); color: var(--text
 .tile-ctl .select option { background: var(--surface); color: var(--text); }
 .tile-ctl .btn-icon { width: 30px; }
 .tile-ctl .btn-icon svg { width: 16px; height: 16px; }
+.tile-ctl .tile-rec { color: rgba(255, 255, 255, .75); }
+.tile-ctl .tile-rec.on { color: #ff3b30; border-color: #ff3b30; }
 .tile-ctl .select:hover, .tile-ctl .btn:hover { background: rgba(0, 0, 0, .8); border-color: rgba(255, 255, 255, .5); }
 .tile .tile-laps { top: auto; bottom: 0; }
 #live-add { width: auto; }
