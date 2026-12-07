@@ -1,45 +1,16 @@
 diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
-index 0c71556..492159c 100644
+index 0c71556..b6059b6 100644
 --- a/native/dsp/video.cpp
 +++ b/native/dsp/video.cpp
-@@ -78,6 +78,9 @@ public:
-         comb(picture.load(std::memory_order_relaxed).comb), burst(o.hold), filt(fs, o.colour),
-         hold(fs, o.coast ? o.coast_s : 0) {
-     acq.resize(static_cast<size_t>(fs * 0.06));  // 60 ms
-+    so_need = static_cast<size_t>(fs * kSoS);  // Play RX second opinion
-+    so_buf.resize(so_need + kPiece);
-+    so_levels.emplace(fs, false);
-     bad_ring.assign(SampleRings::kSize, 0);
-     set_std(o.std_force == 2 ? kPal : kNtsc);
-     refresh_switches();
-@@ -115,6 +118,8 @@ public:
+@@ -115,6 +115,7 @@ public:
      s.dn_still = dn_still;
      s.wide = wide_state.load(std::memory_order_relaxed);
      s.vgaps = vgaps;
 +    s.gaps_filled = gaps_filled;
-+    s.second_opinions = second_opinions;
      s.line_gear = loop_gear;
      s.line_jitter_ns = static_cast<float>(std::sqrt(loop_var) / fs * 1e9);
      if (!acquiring && line_start >= 0) {
-@@ -168,11 +173,17 @@ public:
-       }
-       med_b = lp[pn], med_a = lp[pn + 1];
-       if (o.hold) sync_ring.put(n, mb, pn);
-+      if (so_on) {  // Play RX second opinion: the sync path kept aside, every sample (the tracking skips quiet runs)
-+        const size_t c = std::min(pn, so_buf.size() - so_n);
-+        std::copy(mb, mb + c, so_buf.begin() + static_cast<std::ptrdiff_t>(so_n));
-+        so_n += c;
-+      }
-       for (size_t k = 0; k < pn;) {
-         k += quiet_run(mb + k, pn - k);
-         if (k < pn) track(mb[k++]);
-       }
-       filter_to(n);
-+      if (so_on && so_n >= so_need) second_opinion();  // (so_buf ends at the last sample taken)
-       d += pn;
-       cnt -= pn;
-     }
-@@ -245,6 +256,7 @@ private:
+@@ -245,6 +246,7 @@ private:
    std::vector<uint8_t> bad_ring;
    size_t bad_left = 0;
    std::vector<uint8_t> row_hit;
@@ -47,7 +18,7 @@ index 0c71556..492159c 100644
    int64_t bad_from = -1;  // the first of the badly hit rows waiting for a good row below
    uint64_t lines_kept = 0;
   public:
-@@ -268,8 +280,13 @@ private:
+@@ -268,8 +270,13 @@ private:
    // Gap (FrontEnd::gap)
   public:
    std::atomic<bool> gap_pending{false};
@@ -62,7 +33,7 @@ index 0c71556..492159c 100644
    // Async frames (FrontEnd::set_async_frames): the frame thread and the picture waiting for it
   public:
    bool async_frames = false;  // (decoding thread)
-@@ -447,6 +464,7 @@ private:
+@@ -447,6 +454,7 @@ private:
      frame.assign(static_cast<size_t>(o.width) * s.window.frame_lines() * 4, 0);
      row_t.assign(s.window.lines, 0);
      row_hit.assign(s.window.lines, 0);
@@ -70,84 +41,7 @@ index 0c71556..492159c 100644
      part_y = 0;
      filt.set_std(s);
      sep.set_std(s);
-@@ -472,6 +490,9 @@ private:
-     recent_locked += locked;
-     recent_pos = (recent_pos + 1) % kRecent;
-     hold.count(locked);
-+    // Play RX second opinion: due while under half of the recent lines find their hsync
-+    if (so_wait > 0) so_wait--;
-+    else if (!so_on && recent_n >= kRecent && recent_locked * 2 < recent_n) so_on = true, so_n = 0;
-   }
- 
-   // fpvDROID: lost when fewer than 40 % of the last ~2 fields' lines found their hsync (a healthy picture
-@@ -502,6 +523,7 @@ private:
-     loop_reset();
-     acquiring = true;
-     acq_n = 0;
-+    so_on = false;
-     lines = lines_locked = 0;
-     cur_field = -1;
-     field_strips = false;
-@@ -588,6 +610,58 @@ private:
-             got.parts, kAcqParts, levels.tip, levels.blank, T / fs * 1e6, std_->name);
-   }
- 
-+  // Play RX second opinion. A lock that few lines follow (under half of the last kRecent) can be a wrong one: taken
-+  // on what a transmitter sent while it started up (its carrier before the camera's picture, read the other way up
-+  // or at a period of its own), and kept by the hold. When the real picture comes on, the fold can go on finding
-+  // something on that grid, and the hold not let go for seconds. So while the lock is poor, a stretch of the sync
-+  // path (kSoS) is scored the acquisition's way every kSoEvery lines: a clean train of hsyncs a line apart (score
-+  // kSoScore or more: a picture's sync scores ~1.0, a weak or noisy one's far less, and one the lock follows is
-+  // never looked at) means the lock does not follow the signal that is there. It is acquired again, with that
-+  // stretch as the first of its buffer and the polarity that scored. Should that keep happening, it is looked at
-+  // less often (so_backoff).
-+  static constexpr double kSoS = 0.025;
-+  static constexpr int kSoEvery = 3000;  // lines (~0.2 s)
-+  static constexpr float kSoScore = 0.8f;
-+  std::vector<float> so_buf;
-+  size_t so_n = 0, so_need = 0;
-+  bool so_on = false;
-+  int so_wait = 0, so_backoff = 1;
-+  int64_t so_last_line = -1;
-+  uint64_t second_opinions = 0;
-+  std::optional<SyncLevels> so_levels;  // (its own: survey() uses the levels' histogram)
-+  void second_opinion() {
-+    so_on = false;
-+    so_wait = kSoEvery * so_backoff;
-+    float best = 0, bsign = 0;
-+    for (float sgn : {+1.f, -1.f}) {
-+      if (o.force_invert && sgn > 0) continue;
-+      float t, b;
-+      if (!so_levels->survey(so_buf, so_n, sgn, t, b)) continue;
-+      const std::optional<PulseScore> ps = score_pulses(so_buf, so_n, fs, sgn, 0.5f * (t + b));
-+      if (ps && ps->score > best) best = ps->score, bsign = sgn;
-+    }
-+    const int64_t since = so_last_line < 0 ? INT64_MAX : line_idx - so_last_line;
-+    KP_LOGD("video: second opinion: score %.2f (sync %s end), %d/%d recent lines", best, bsign > 0 ? "low" : "high",
-+            recent_locked, recent_n);
-+    // (nothing to do either if the lock has come right meanwhile: the fold re-phased it)
-+    if (best < kSoScore || recent_locked * 2 >= recent_n) {
-+      if (since > 20 * kSoEvery) so_backoff = 1;
-+      return;
-+    }
-+    so_backoff = since < 10 * kSoEvery ? std::min(so_backoff * 2, 16) : 1;
-+    so_last_line = line_idx;
-+    second_opinions++;
-+    KP_LOGI("video: a clean line sync (score %.2f, sync %s end) that the lock does not follow (%d/%d recent lines): "
-+            "re-acquiring", best, bsign > 0 ? "low" : "high", recent_locked, recent_n);
-+    // (the acquisition's buffer is the samples up to the last one taken: those of this stretch, the newest)
-+    const size_t k = std::min(so_n, acq.size());
-+    restart_acquisition();
-+    last_sign = bsign > 0 ? 1 : -1;
-+    std::copy(so_buf.begin() + static_cast<std::ptrdiff_t>(so_n - k), so_buf.begin() + static_cast<std::ptrdiff_t>(so_n),
-+              acq.begin());
-+    acq_n = k;
-+  }
-+
-   bool in_picture(int64_t k) const { return k >= 0 && k < std_->window.lines; }
- 
-   // A line has ended (ls: its start; locked: its hsync was found; own: the levels of its sync, where they are not
-@@ -609,8 +683,11 @@ private:
+@@ -609,8 +617,11 @@ private:
      if (picture && locked && !own && !hold.holding()) levels.measure(R, ls);
      if (!field_drawn) return;  // Play RX battery saver (PictureOpts::rate): a field not drawn
      if (picture) row_hit[static_cast<size_t>(l.k)] = repair_on() && line_hit(ls);
@@ -161,7 +55,7 @@ index 0c71556..492159c 100644
    }
  
    // ... through the notch chain: its burst out of the colour ring, and the line into its row (line_draw.h).
-@@ -631,7 +708,7 @@ private:
+@@ -631,7 +642,7 @@ private:
      if (picture) sep.refer(colour(sep.take(R, l.ls, at, levels.sign, drawn_against(l)), locked));
      else sep.pass(at);
      const int64_t above = l.k - sep.lag();
@@ -170,7 +64,7 @@ index 0c71556..492159c 100644
      before_draw(above);
      if (sep.draw(field_row(above))) row_drawn(above);
    }
-@@ -726,6 +803,7 @@ private:
+@@ -726,6 +737,7 @@ private:
      part_y = 0;
      std::fill(row_t.begin(), row_t.end(), 0);
      std::fill(row_hit.begin(), row_hit.end(), 0);
@@ -178,7 +72,7 @@ index 0c71556..492159c 100644
      bad_from = -1;
      ec_up_k = -2;
    }
-@@ -1263,12 +1341,26 @@ private:
+@@ -1263,12 +1275,26 @@ private:
      if (vbi_run >= 3) wide_state.store(result, std::memory_order_relaxed);
    }
  
@@ -209,7 +103,7 @@ index 0c71556..492159c 100644
      vgaps++;
      loop_reset();
      if (acquiring || faint()) return;
-@@ -1283,6 +1375,17 @@ private:
+@@ -1283,6 +1309,17 @@ private:
      bad_from = -1;
    }
  
@@ -227,7 +121,7 @@ index 0c71556..492159c 100644
    // ---- Steady lines (set_steady_lines): the line timing as a gear-shifted second-order loop ----
    // The line PLL steers each line's start a share kp of the way to its hsync and the line period by ki of the error
    // (phase and frequency: a type-2 loop, which follows a transmitter whose line rate is off without a standing
-@@ -1513,7 +1616,11 @@ void FrontEnd::decode(const float *d, size_t n, const uint8_t *bad, double t_end
+@@ -1513,7 +1550,11 @@ void FrontEnd::decode(const float *d, size_t n, const uint8_t *bad, double t_end
    }
  }
  
@@ -241,19 +135,18 @@ index 0c71556..492159c 100644
  void FrontEnd::set_async_frames(bool on) { _dec->async_frames = on; }
  
 diff --git a/native/dsp/video.h b/native/dsp/video.h
-index ad1a925..536851e 100644
+index ad1a925..ad68cbf 100644
 --- a/native/dsp/video.h
 +++ b/native/dsp/video.h
-@@ -89,6 +89,8 @@ struct DecoderStats {
+@@ -89,6 +89,7 @@ struct DecoderStats {
    float dn_still = 0;                     // ... and the fraction of the last field it blended (0..1)
    int wide = -1;                          // the camera's widescreen signal (PAL WSS / NTSC ID-1): -1 none, 0 4:3, 1 16:9
    uint64_t vgaps = 0;                     // times FrontEnd::gap() dropped a half-drawn field
 +  uint64_t gaps_filled = 0;               // ... and the gaps of a known length bridged instead (FrontEnd::gap(lost))
-+  uint64_t second_opinions = 0;           // re-acquisitions on a clean line sync the lock did not follow
    int line_gear = 0;                      // steady lines (set_steady_lines): the line loop's gear, 0 wide .. 2 narrow
    float line_jitter_ns = 0;               // ... and the hsyncs' scatter about it (rms, ns)
  };
-@@ -238,8 +240,10 @@ public:
+@@ -238,8 +239,10 @@ public:
    void decode(const float *d, size_t n, const uint8_t *bad = nullptr, double t_end = 0);
    // Play RX: samples were dropped before the next decode() (the PC fell behind, a bank lost): the half-drawn
    // field is not shown, and the fields are found again from the next vertical sync instead of being kept on a line
@@ -267,7 +160,7 @@ index ad1a925..536851e 100644
    // the decoding thread goes straight on with the next lines. Call on the decoding thread.
    void set_async_frames(bool on);
 diff --git a/native/tools/kp_replay.cpp b/native/tools/kp_replay.cpp
-index a00439a..9d8a7c9 100644
+index a00439a..5b9da78 100644
 --- a/native/tools/kp_replay.cpp
 +++ b/native/tools/kp_replay.cpp
 @@ -40,6 +40,8 @@ int main(int argc, char **argv) {
@@ -313,8 +206,8 @@ index a00439a..9d8a7c9 100644
                 (unsigned long long)s.level_jumps, (unsigned long long)s.fields_coasted, (unsigned long long)s.starts_put_right,
                 (unsigned long long)s.holds, (unsigned long long)s.filter_changes,
                 s.lines ? 100.0 * s.lines_locked / s.lines : 0.0);
-+  std::fprintf(stderr, "gaps: %llu bridged, %llu dropped a field; second opinions %llu\n", (unsigned long long)s.gaps_filled,
-+               (unsigned long long)s.vgaps, (unsigned long long)s.second_opinions);
++  std::fprintf(stderr, "gaps: %llu bridged, %llu dropped a field\n", (unsigned long long)s.gaps_filled,
++               (unsigned long long)s.vgaps);
    if (both && select) std::fprintf(stderr, "select: %lu switches (%.0f a second)\n", combiner.switches(), combiner.switches() / (done / fs));
    std::fprintf(stderr, "cpu per second of IQ: combine %.0f ms, demod %.0f ms, decode %.0f ms\n",
                 t_combine / (done / fs) * 1e3, t_demod / (done / fs) * 1e3, t_decode / (done / fs) * 1e3);

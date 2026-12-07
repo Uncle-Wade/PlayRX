@@ -513,13 +513,13 @@ void Radio::dsp_loop() {
       else if (_status_ticks % 5 == 0 && _mode == Mode::Watch)
         KP_LOGI("status: watch %.1f MHz, cpu demod %.0f%% decode %.0f%%, dropped usb %llu decode %llu, restarts %llu, "
                 "%s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, gaps bridged %llu dropped %llu, "
-                "second opinions %llu%s", _watch_hz / 1e6, _load * 100, _dload * 100,
+                "upside down %llu%s", _watch_hz / 1e6, _load * 100, _dload * 100,
                 (unsigned long long)_dropped.load(), (unsigned long long)_ddropped.load(),
                 (unsigned long long)(_rx ? _rx->status().restarts : 0), _vstats.std_name,
                 _vstats.colour ? "colour" : "grey", _vstats.lock_recent, _fps,
                 (unsigned long long)_vstats.acquisitions, (unsigned long long)_vstats.losses,
                 (unsigned long long)_vstats.rephases, (unsigned long long)_vstats.gaps_filled,
-                (unsigned long long)_vstats.vgaps, (unsigned long long)_vstats.second_opinions,
+                (unsigned long long)_vstats.vgaps, (unsigned long long)_vstats.upside_down,
                 _auto_rate_now.load() == 1 ? ", behind: 30 fps" : _auto_rate_now.load() == 2 ? ", behind: 1 field in 4" : "");
     }
   }
@@ -732,7 +732,7 @@ void Radio::handle_watch(Bank &b) {
     _combine_was = comb;
     KP_LOGI("radio: video antennas %s", comb ? "A + B combined" : "A only");
   }
-  if (comb) _comb.process(_iq.data(), _iqb.data(), std::min(_iq.size(), _iqb.size()));
+  if (comb) _comb.process(_iq.data(), _iqb.data(), std::min(_iq.size(), _iqb.size()), b.fs);
   const int64_t tnow = now_ms();
   if (tnow - _comb_t0_ms >= 1000) {
     _comb_t0_ms = tnow;
@@ -1222,7 +1222,7 @@ std::string Radio::status_json() {
     << ",\"lock\":" << _vstats.lock_recent << ",\"std\":" << jstr(_vstats.std_name) << ",\"fps\":" << _fps
     << ",\"acquisitions\":" << _vstats.acquisitions << ",\"losses\":" << _vstats.losses
     << ",\"rephases\":" << _vstats.rephases << ",\"gaps_bridged\":" << _vstats.gaps_filled << ",\"gaps\":" << _vstats.vgaps
-    << ",\"second_opinions\":" << _vstats.second_opinions << ",\"auto_rate\":" << _auto_rate_now.load()
+    << ",\"upside_down\":" << _vstats.upside_down << ",\"auto_rate\":" << _auto_rate_now.load()
     << ",\"clicks_repaired\":" << _vstats.clicks_repaired
     << ",\"lines_kept\":" << _vstats.lines_kept << ",\"colour\":" << (_vstats.colour ? "true" : "false") << ",\"wide\":" << _vstats.wide << "}";
   {

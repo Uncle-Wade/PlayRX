@@ -1,0 +1,716 @@
+diff --git a/native/dsp/acquire.cpp b/native/dsp/acquire.cpp
+index 8a40c7d..e366779 100644
+--- a/native/dsp/acquire.cpp
++++ b/native/dsp/acquire.cpp
+@@ -9,7 +9,10 @@
+ 
+ namespace kp {
+ 
+-std::optional<PulseScore> score_pulses(const std::vector<float> &buf, size_t cnt, double fs, float sgn, float thr) {
++std::optional<PulseScore> score_pulses(const std::vector<float> &buf, size_t cnt, double fs, float sgn) {
++  const std::optional<LevelPair> lv = SyncLevels::survey(buf, cnt, sgn);
++  if (!lv) return std::nullopt;
++  const float thr = 0.5f * (lv->tip + lv->blank);
+   std::vector<double> edges;
+   size_t broad = 0;
+   bool lo = false;
+@@ -32,7 +35,7 @@ std::optional<PulseScore> score_pulses(const std::vector<float> &buf, size_t cnt
+     const double iv = (edges[k] - edges[k - 1]) / fs * 1e6;
+     if (iv > 62.5 && iv < 65.0) good.push_back(iv);
+   }
+-  PulseScore s{edges.size(), static_cast<float>(good.size()) / (edges.size() - 1), 0, broad};
++  PulseScore s{*lv, edges.size(), static_cast<float>(good.size()) / (edges.size() - 1), 0, broad};
+   if (!good.empty()) {
+     std::sort(good.begin(), good.end());
+     s.T_us = good[good.size() / 2];
+@@ -108,4 +111,30 @@ std::optional<FoldLock> acquire_by_fold(const std::vector<float> &buf, size_t cn
+   return got;
+ }
+ 
++UpsideDown::UpsideDown(double fs) : _fs(fs / kStep), _buf(static_cast<size_t>(kAcqS * fs / kStep), 0.f) {}
++
++std::optional<UpsideDown::Scores> UpsideDown::feed(const float *m, size_t cnt, bool poor, float sign) {
++  const size_t waited = static_cast<size_t>(std::min<uint64_t>(_wait, cnt));
++  _wait -= waited;
++  if (!poor) {
++    _n = 0;
++    return std::nullopt;
++  }
++  size_t i = waited + (_n > 0 ? _skip : 0);  // (a stretch begun goes on a kStep from its last sample)
++  for (; i < cnt && _n < _buf.size(); i += kStep) _buf[_n++] = m[i];
++  _skip = i - std::min(i, cnt);
++  if (_n < _buf.size()) return std::nullopt;
++  _n = 0;
++  _wait = static_cast<uint64_t>(kEveryS * _fs * kStep);
++  // as acquisition scores it (video.cpp: acquire)
++  auto score = [&](float sgn) {
++    const std::optional<PulseScore> ps = score_pulses(_buf, _buf.size(), _fs, sgn);
++    return ps ? ps->score : 0.f;
++  };
++  const Scores s{score(sign), score(-sign)};
++  KP_LOGD("video: the lock is poor: it scores %.2f the way up it was acquired, %.2f the other", s.own, s.other);
++  if (s.other >= kPlain && s.other > s.own) return s;
++  return std::nullopt;
++}
++
+ }  // namespace kp
+diff --git a/native/dsp/acquire.h b/native/dsp/acquire.h
+index 8561528..e2c1487 100644
+--- a/native/dsp/acquire.h
++++ b/native/dsp/acquire.h
+@@ -1,4 +1,4 @@
+-// fpvDROID decoder: acquisition. What a buffer of the sync path's samples (60 ms) says of the signal, two ways:
++// fpvDROID decoder: acquisition. What a buffer of the sync path's samples (kAcqS) says of the signal, two ways:
+ //  - By its pulses, the spike's way (score_pulses): with the levels from a histogram of the buffer
+ //    (SyncLevels::survey), the pulses of an hsync's length between two crossings of the threshold, and how many of
+ //    them come a line apart.
+@@ -12,23 +12,29 @@
+ //    a 63 us line that agree so by chance: once in hours of pure noise, and then the fold does not show a pulse,
+ //    and the lock is given up again: LineHold::lost.)
+ // Neither changes anything: the decoder does what they say (video.cpp: acquire).
++// fpvDROID: and later, while the lock is poor, whether the signal is plainly the other way up from how it was
++// acquired, by the first way's score (UpsideDown).
+ #pragma once
+ #include <cstddef>
+ #include <optional>
+ #include <vector>
+ 
++#include "sync_levels.h"
+ #include "video_std.h"
+ 
+ namespace kp {
+ 
++constexpr double kAcqS = 0.06;  // how long a stretch of the sync path acquisition looks at
++
+ struct PulseScore {
+-  size_t pulses;  // pulses of an hsync's length found
++  LevelPair levels;  // the levels, from a histogram of the buffer (SyncLevels::survey)
++  size_t pulses;  // pulses of an hsync's length found against the threshold half way between them
+   float score;    // the share of them that came a line after the one before
+   double T_us;    // ... and the line period by those: the one in the middle (0: none did)
+   size_t broad = 0;  // Play RX: pulses of a broad pulse's length (20-30 us: the vertical sync's)
+ };
+-// buf[0..cnt) read with the polarity sgn against the threshold thr. Nothing: fewer than 30 such pulses.
+-std::optional<PulseScore> score_pulses(const std::vector<float> &buf, size_t cnt, double fs, float sgn, float thr);
++// buf[0..cnt) read with the polarity sgn. Nothing: no levels, or fewer than 30 such pulses.
++std::optional<PulseScore> score_pulses(const std::vector<float> &buf, size_t cnt, double fs, float sgn);
+ 
+ constexpr int kAcqParts = 8;
+ struct FoldLock {
+@@ -44,4 +50,43 @@ struct FoldLock {
+ std::optional<FoldLock> acquire_by_fold(const std::vector<float> &buf, size_t cnt, double fs, float sign, int std_force,
+                                         const VideoStd *std_now, std::optional<double> T_known);
+ 
++// fpvDROID: a signal acquired upside down. A VTX that was just powering up passed the first way with its sync at the
++// wrong end (2026-12-06: "sync high end ... score 0.44", where the same VTX had scored 0.97 the right way up); once
++// its picture was there, the grid found the picture's bright parts for pulses, re-phased from one to the next, and
++// neither found the hsync nor gave up: a grey flicker until the channel was changed. So while the lock is poor (few
++// lines find their hsync), a stretch of the sync path as long as acquisition's is scored the first way, both ways
++// up, every kEveryS: when the other way up scores kPlain or more, and better than the decoder's, the signal is
++// plainly upside down from how the decoder has it, and it is acquired again. The right way up, a clean signal scores
++// 0.95 and over (0.91 with the carrier 9 dB over the noise); a weak one held the right way up scored 0.02 to 0.14
++// the other way, and noise nothing either way. (A signal too noisy for kPlain loses its lock all the same, after half
++// a second with nothing showing the grid right: LineHold::lost.) Every kStep-th sample is kept: the sync path is a
++// 1 MHz low-pass, and steps of 0.2 us are fine enough for pulses of 3 to 6.5 us a line apart (the scores above came
++// out within 0.09 of those of every sample). On a weak recording, scored about once a second, it did not show in the
++// decoder's time; a clean lock is never poor, and never scored.
++class UpsideDown {
++public:
++  static constexpr float kPlain = 0.8f;
++  static constexpr double kEveryS = 0.5;
++  static constexpr int kStep = 4;
++  struct Scores {
++    float own, other;  // the polarity the decoder has, and the other one (0: no pulses a line apart)
++  };
++
++  // fs: the sync path's rate
++  explicit UpsideDown(double fs);
++  // The sync path's next cnt samples. poor: the lock is poor now (nothing is collected while it is not); sign: the
++  // polarity the decoder has. When a stretch is in: how it scores either way up, if the other way is plainly the
++  // better one.
++  std::optional<Scores> feed(const float *m, size_t cnt, bool poor, float sign);
++  // Acquisition: nothing collected before it carries over.
++  void restart() { _n = 0; }
++
++private:
++  double _fs;               // of what is kept: the sync path's rate over kStep
++  std::vector<float> _buf;  // what is kept of the stretch (kAcqS) ...
++  size_t _n = 0;            // ... so far
++  size_t _skip = 0;         // the next sample to keep is so many into the next cnt
++  uint64_t _wait = 0;       // samples of the sync path still to pass over before the next stretch
++};
++
+ }  // namespace kp
+diff --git a/native/dsp/line_hold.cpp b/native/dsp/line_hold.cpp
+index 0ddb6c7..920c204 100644
+--- a/native/dsp/line_hold.cpp
++++ b/native/dsp/line_hold.cpp
+@@ -43,14 +43,14 @@ void LineHold::enter() {
+ 
+ void LineHold::acquired() {
+   enter();
+-  _found = 0;   // (no line has found its hsync yet)
++  _grace = 0;  // (no line counts as found before it is)
+   _fold_n = 0;
+ }
+ 
+ void LineHold::jumped() {
+   stale();
+   _weak = false;
+-  _found = ~0ull;
++  _grace = ~0ull;
+   _fold_good = false;
+   _unseen = 0;  // (only ever read while holding, and set again when that begins)
+ }
+@@ -58,6 +58,8 @@ void LineHold::jumped() {
+ void LineHold::restart() {
+   jumped();
+   _weak_ago = kNever;
++  _unsure = 0;
++  _found = 0;
+ }
+ 
+ // ---- a line ------------------------------------------------------------------------------------------------
+@@ -66,7 +68,10 @@ LineHold::Verdict LineHold::line(const SyncSamples &s, const Line &l) {
+   Verdict v{l.next, l.T, std::nullopt, false};
+   // Most lines find their hsync, and this one did: the grid as it is now is one to come back to, and one end of
+   // the stretch of lines the line period is measured over.
+-  if ((_found & 1) && !_weak && found64() >= kSure) sure(l.next, static_cast<uint64_t>(l.idx) + 1);
++  const bool found = _found & 1;
++  if (found && !_weak && found64() >= kSure) sure(l.next, static_cast<uint64_t>(l.idx) + 1);
++  // ... and, without the grace, it is right (lost); the fold showing the hsync says so too, below
++  _unsure = found && own64() >= kSure ? 0 : std::min(_unsure + 1, kNever);
+   if (!l.broad) fold_line(s, l.start, l.sign);
+   _weak_ago = _weak ? 0 : std::min(_weak_ago + 1, kNever);
+   if (!_weak) {
+@@ -81,6 +86,7 @@ LineHold::Verdict LineHold::line(const SyncSamples &s, const Line &l) {
+       if (seen && found64() >= kClean && seen->pos > kRefMinUs * us && seen->pos < kRefMaxUs * us)
+         _ref += std::max(0.05, 1.0 / ++_ref_n) * (seen->pos - _ref);
+       _fold_good = seen && std::fabs(seen->pos - _ref) < 0.5 * us;
++      if (_fold_good) _unsure = 0;
+     }
+     return v;
+   }
+@@ -123,7 +129,7 @@ LineHold::Verdict LineHold::line(const SyncSamples &s, const Line &l) {
+     }
+   }
+   if (!seen) return v;
+-  _unseen = 0;
++  _unseen = _unsure = 0;
+   const double err = seen->pos - _ref;
+   const double c = kSteer * err;
+   if (std::fabs(err) < 0.5e-6 * _fs) sure(l.next + c, static_cast<uint64_t>(l.idx) + 1);
+diff --git a/native/dsp/line_hold.h b/native/dsp/line_hold.h
+index ce5a8e3..b8c2f8b 100644
+--- a/native/dsp/line_hold.h
++++ b/native/dsp/line_hold.h
+@@ -64,7 +64,10 @@ public:
+   void jumped();
+ 
+   // A line has ended, its own hsync found or not.
+-  void count(bool found) { _found = (_found << 1) | (found ? 1u : 0u); }
++  void count(bool found) {
++    _found = (_found << 1) | (found ? 1u : 0u);
++    _grace <<= 1;
++  }
+ 
+   struct Line {
+     double start, next;  // where the line that has ended began, and where the one after it begins
+@@ -99,13 +102,15 @@ public:
+   bool lately(int lines) const { return _weak || _weak_ago < lines; }
+   // Nearly every line finds its own hsync.
+   bool clean() const { return !_weak && found64() >= kClean; }
+-  // Holding, and the fold has not shown the hsync for as long as the lock had lasted when it last did (lines:
+-  // since the acquisition; a lock a second old has earned a second of trust, one of moments found in a signal
+-  // that then went has not): for kHoldS at least, and for the constructor's coast_s at most, which without
+-  // coasting is no more than that (silent_s: for how long). The lock is lost.
++  // Nothing has shown the grid to be right (unsure: most lines finding their own hsync, or the fold showing it) for
++  // as long as the lock had lasted when something last did (lines: since the acquisition; a lock a second old has
++  // earned a second of trust, one of moments found in a signal that then went has not): for kHoldS at least, and
++  // for the constructor's coast_s at most, which without coasting is no more than that (unsure_s: for how long).
++  // The lock is lost. Holding, that is the fold not showing the hsync; not holding, fewer than kSure of the last 64
++  // lines finding their own (own64), with the fold not showing it where the grid is either. A re-phase ends neither.
+   bool lost(double T, uint64_t lines) const {
+-    const double lasted = (static_cast<double>(lines) - _unseen) * T;
+-    return _unseen * T > std::clamp(lasted, kHoldS * _fs, std::max(kHoldS, _coast_s) * _fs);
++    const double lasted = (static_cast<double>(lines) - _unsure) * T;
++    return _unsure * T > std::clamp(lasted, kHoldS * _fs, std::max(kHoldS, _coast_s) * _fs);
+   }
+   // A dropout: holding, and the fold has shown nothing of the hsync for kCoastLines lines, so nothing of the
+   // signal is left, and whatever is found in what comes in is noise. (Noise as large as the sync was deep crosses
+@@ -115,7 +120,7 @@ public:
+   // found neither where it had left them.) So the lines run on at their period and the fields at their rhythm,
+   // and nothing moves either, until the fold shows the pulse again or the lock is given up (lost).
+   bool coasting() const { return _coast_s > 0 && _weak && _unseen >= kCoastLines; }
+-  double silent_s(double T) const { return _unseen * T / _fs; }
++  double unsure_s(double T) const { return _unsure * T / _fs; }
+   // The transmitter's line period, where a long stretch of lines has shown it (samples).
+   std::optional<double> period() const { return _long_ok ? std::optional<double>(_T_long) : std::nullopt; }
+   void forget_period() { _long_ok = false; }
+@@ -150,7 +155,10 @@ private:
+     double pos;        // where the fold has the hsync's edge, from the line's start (samples)
+     float tip, blank;  // ... and its levels
+   };
+-  int found64() const { return std::popcount(_found); }
++  // Of the last 64 lines, how many found their own hsync (own64), and how many count as found (found64): with
++  // those of _grace, which the hold's own decisions take as found and the lost lock's clock does not.
++  int own64() const { return std::popcount(_found); }
++  int found64() const { return std::popcount(_found | _grace); }
+   void fold_line(const SyncSamples &s, double ls, float sign);
+   std::optional<Seen> look();
+   float fold_noise() const;
+@@ -164,11 +172,21 @@ private:
+ 
+   double _fs;
+   double _coast_s;          // coasting through a dropout: for so long at most (0: no coasting)
+-  uint64_t _found = ~0ull;  // the last 64 lines, 1: its hsync was found
++  uint64_t _found = 0;      // the last 64 lines, 1: its hsync was found
++  // ... and 1: it counts as found all the same. The lines before a jump (six hsyncs running: the signal is no weak
++  // one) or an acquisition by its pulses, until they have gone by; none after an acquisition by the fold.
++  uint64_t _grace = ~0ull;
+   bool _weak = false;       // holding
+   int _weak_lines = 0;      // lines held so far
+   int _weak_ago = kNever;   // lines since the fold last held
+   int _unseen = 0;          // holding: lines since the fold last showed the pulse
++  // Lines since the grid was last shown to be right, in any state (lost): by most of the last 64 lines finding
++  // their own hsync (own64: no grace), or by the fold showing the hsync. Nothing else ends it: neither a re-phase, by
++  // the decoder's run of pulses or by the fold of the whole line, nor the fold taking over or letting go, which do
++  // end _unseen. (A lock whose grid had gone onto the picture's bright parts, upside down, re-phased from one to the
++  // next a few times a second and was never given up: after an acquisition on a VTX that was just powering up,
++  // 2026-12-06.)
++  int _unsure = 0;
+   uint64_t _holds = 0;
+   // the fold around where each line's hsync is due
+   Fold _fold;
+diff --git a/native/dsp/sync_levels.cpp b/native/dsp/sync_levels.cpp
+index 359be46..261cf90 100644
+--- a/native/dsp/sync_levels.cpp
++++ b/native/dsp/sync_levels.cpp
+@@ -6,7 +6,7 @@
+ 
+ namespace kp {
+ 
+-SyncLevels::SyncLevels(double fs, bool follow) : _fs(fs), _follow(follow), _hist(800, 0) {}
++SyncLevels::SyncLevels(double fs, bool follow) : _fs(fs), _follow(follow), _hist(kBins, 0) {}
+ 
+ bool SyncLevels::mean(const SampleRings &R, double from, double to, float &out) const {
+   const int64_t i0 = static_cast<int64_t>(from), i1 = static_cast<int64_t>(to);
+@@ -17,20 +17,17 @@ bool SyncLevels::mean(const SampleRings &R, double from, double to, float &out)
+   return true;
+ }
+ 
+-bool SyncLevels::survey(const std::vector<float> &buf, size_t cnt, float sgn, float &tip_o, float &blank_o) {
+-  std::fill(_hist.begin(), _hist.end(), 0);
+-  const int nb = static_cast<int>(_hist.size());
++std::optional<LevelPair> SyncLevels::survey(const std::vector<float> &buf, size_t cnt, float sgn) {
++  std::vector<uint32_t> hist(kBins, 0);
+   uint32_t total = 0;
+   for (size_t i = 0; i < cnt; i += 4) {
+     const float v = sgn * buf[i];
+-    const int b = static_cast<int>((v - _hlo) / (_hhi - _hlo) * nb);
+-    if (b < 0 || b >= nb) continue;
+-    _hist[b]++;
++    const int b = static_cast<int>((v - kLo) / (kHi - kLo) * kBins);
++    if (b < 0 || b >= kBins) continue;
++    hist[b]++;
+     total++;
+   }
+-  const bool ok = from_hist(total, tip_o, blank_o);
+-  std::fill(_hist.begin(), _hist.end(), 0);
+-  return ok;
++  return from_hist(hist, total);
+ }
+ 
+ void SyncLevels::acquired(float sgn, float tip_a, float blank_a) {
+@@ -51,23 +48,22 @@ void SyncLevels::restart() {
+   _gated = 0;
+   _run = _gap = _fast = 0;
+   _drift = _scatter = 0;
++  std::fill(_hist.begin(), _hist.end(), 0);  // (track's histogram starts empty after the next acquisition)
+ }
+ 
+ void SyncLevels::track(float m) {
+   // level tracking histogram (every 8th sample), refreshed every ~40 ms
+   if ((++_hdec & 7) != 0) return;
+   const float v = sign * m;
+-  const int nb = static_cast<int>(_hist.size());
+-  const int b = static_cast<int>((v - _hlo) / (_hhi - _hlo) * nb);
+-  if (b >= 0 && b < nb) {
++  const int b = static_cast<int>((v - kLo) / (kHi - kLo) * kBins);
++  if (b >= 0 && b < kBins) {
+     _hist[b]++;
+     _hist_count++;
+   }
+   if (_hist_count >= static_cast<uint64_t>(_fs * 0.04 / 8)) {
+-    float t, bl;
+-    if (from_hist(static_cast<uint32_t>(_hist_count), t, bl)) {
+-      tip = 0.8f * tip + 0.2f * t;
+-      blank = 0.8f * blank + 0.2f * bl;
++    if (const std::optional<LevelPair> lv = from_hist(_hist, static_cast<uint32_t>(_hist_count))) {
++      tip = 0.8f * tip + 0.2f * lv->tip;
++      blank = 0.8f * blank + 0.2f * lv->blank;
+       thr = 0.5f * (tip + blank);
+     }
+     std::fill(_hist.begin(), _hist.end(), 0);
+@@ -76,27 +72,27 @@ void SyncLevels::track(float m) {
+ }
+ 
+ // The two levels in the histogram: its lowest peak, and the next one far enough above it.
+-bool SyncLevels::from_hist(uint32_t total, float &tip_o, float &blank_o) {
+-  const int nb = static_cast<int>(_hist.size());
+-  if (total < 1000) return false;
++std::optional<LevelPair> SyncLevels::from_hist(const std::vector<uint32_t> &hist, uint32_t total) {
++  const int nb = kBins;
++  if (total < 1000) return std::nullopt;
+   uint32_t c = 0;
+   int p0 = 0, p1 = nb - 1;
+   for (int i = 0; i < nb; i++) {
+-    c += _hist[i];
++    c += hist[i];
+     if (c >= total * 0.005) { p0 = i; break; }
+   }
+   c = 0;
+   for (int i = nb - 1; i >= 0; i--) {
+-    c += _hist[i];
++    c += hist[i];
+     if (c >= total * 0.005) { p1 = i; break; }
+   }
+-  if (p1 - p0 < 20) return false;
++  if (p1 - p0 < 20) return std::nullopt;
+   std::vector<float> sm(nb, 0);
+   for (int i = 0; i < nb; i++) {
+     float s = 0;
+     for (int k = -4; k <= 4; k++) {
+       const int j = i + k;
+-      if (j >= 0 && j < nb) s += _hist[j];
++      if (j >= 0 && j < nb) s += hist[j];
+     }
+     sm[i] = s / 9;
+   }
+@@ -113,19 +109,15 @@ bool SyncLevels::from_hist(uint32_t total, float &tip_o, float &blank_o) {
+     }
+     if (ok && (peaks.empty() || i - peaks.back() > dist)) peaks.push_back(i);
+   }
+-  if (peaks.size() < 2) return false;
+-  const float bw = static_cast<float>((_hhi - _hlo) / nb);
+-  const float tipv = static_cast<float>(_hlo) + (peaks[0] + 0.5f) * bw;
++  if (peaks.size() < 2) return std::nullopt;
++  const float bw = static_cast<float>((kHi - kLo) / nb);
++  const float tipv = static_cast<float>(kLo) + (peaks[0] + 0.5f) * bw;
+   const float span = (p1 - p0) * bw;
+   for (size_t k = 1; k < peaks.size(); k++) {
+-    const float v = static_cast<float>(_hlo) + (peaks[k] + 0.5f) * bw;
+-    if (v - tipv > 0.12f * span) {
+-      tip_o = tipv;
+-      blank_o = v;
+-      return true;
+-    }
++    const float v = static_cast<float>(kLo) + (peaks[k] + 0.5f) * bw;
++    if (v - tipv > 0.12f * span) return LevelPair{tipv, v};
+   }
+-  return false;
++  return std::nullopt;
+ }
+ 
+ // The lines lately were off the kept levels one way: by more than kSlideSigmas times what their scatter makes of
+diff --git a/native/dsp/sync_levels.h b/native/dsp/sync_levels.h
+index fac3a4a..94a2a02 100644
+--- a/native/dsp/sync_levels.h
++++ b/native/dsp/sync_levels.h
+@@ -58,8 +58,9 @@ public:
+   // (Not a NaN return: this is built with -ffast-math, under which a test for NaN may be compiled away.)
+   bool mean(const SampleRings &R, double from, double to, float &out) const;
+ 
+-  // Acquisition: the levels in buf[0..cnt) read with the polarity sgn; false when it shows none.
+-  bool survey(const std::vector<float> &buf, size_t cnt, float sgn, float &tip_o, float &blank_o);
++  // Acquisition: the levels in buf[0..cnt) read with the polarity sgn (acquire.h: score_pulses); none when it shows
++  // none. Of the buffer alone: it uses nothing of a decoder's levels.
++  static std::optional<LevelPair> survey(const std::vector<float> &buf, size_t cnt, float sgn);
+   // ... and what acquisition settled on.
+   void acquired(float sgn, float tip_a, float blank_a);
+   // The levels as measured another way (in the fold of many lines, with which the decoder holds a weak signal:
+@@ -103,13 +104,15 @@ private:
+   static constexpr int kDriftLines = 8, kScatterLines = 32;
+   static constexpr float kSlideSigmas = 3;
+ 
+-  bool from_hist(uint32_t total, float &tip_o, float &blank_o);
++  // The histograms of survey and track: kBins bins over [kLo, kHi) MHz, by the polarity.
++  static constexpr int kBins = 800;
++  static constexpr double kLo = -8, kHi = 8;
++  static std::optional<LevelPair> from_hist(const std::vector<uint32_t> &hist, uint32_t total);
+   bool sliding() const;
+ 
+   double _fs;
+   bool _follow;
+-  std::vector<uint32_t> _hist;  // of the samples, by the polarity, over [_hlo, _hhi) MHz
+-  double _hlo = -8, _hhi = 8;
++  std::vector<uint32_t> _hist;  // track's, of every eighth sample
+   int _hdec = 0;
+   uint64_t _hist_count = 0;
+   uint64_t _gated = 0;                // lines measured sync-gated since acquisition
+diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
+index b6059b6..1c0451b 100644
+--- a/native/dsp/video.cpp
++++ b/native/dsp/video.cpp
+@@ -75,9 +75,9 @@ public:
+   Decoder(double fs, FrameSink sink, const DecoderOpts &o, const std::atomic<PictureOpts> &picture)
+       : fs(fs), sink(std::move(sink)), o(o), picture(picture), levels(fs, o.follow_levels), filter_colour(fs),
+         drawer(o.width, fs, filter_colour), sep(fs, o.width, filter_colour),
+-        comb(picture.load(std::memory_order_relaxed).comb), burst(o.hold), filt(fs, o.colour),
++        comb(picture.load(std::memory_order_relaxed).comb), burst(o.hold), filt(fs, o.colour), flip(fs),
+         hold(fs, o.coast ? o.coast_s : 0) {
+-    acq.resize(static_cast<size_t>(fs * 0.06));  // 60 ms
++    acq.resize(static_cast<size_t>(fs * kAcqS));
+     bad_ring.assign(SampleRings::kSize, 0);
+     set_std(o.std_force == 2 ? kPal : kNtsc);
+     refresh_switches();
+@@ -116,6 +116,7 @@ public:
+     s.wide = wide_state.load(std::memory_order_relaxed);
+     s.vgaps = vgaps;
+     s.gaps_filled = gaps_filled;
++    s.upside_down = upside_down_n;
+     s.line_gear = loop_gear;
+     s.line_jitter_ns = static_cast<float>(std::sqrt(loop_var) / fs * 1e9);
+     if (!acquiring && line_start >= 0) {
+@@ -169,6 +170,9 @@ public:
+       }
+       med_b = lp[pn], med_a = lp[pn + 1];
+       if (o.hold) sync_ring.put(n, mb, pn);
++      // (forced upside down, there is no other way up to acquire it)
++      if (!o.force_invert)
++        if (const std::optional<UpsideDown::Scores> s = flip.feed(mb, pn, poor(), levels.sign)) upside_down(*s);
+       for (size_t k = 0; k < pn;) {
+         k += quiet_run(mb + k, pn - k);
+         if (k < pn) track(mb[k++]);
+@@ -224,9 +228,10 @@ private:
+   std::optional<FieldStart> pending_start;  // a field start found, which waits for the lines after it (close_line)
+   FieldRhythm rhythm;  // fpvDROID: the vertical flywheel (DecoderOpts::flywheel): where a field is due to begin
+   uint64_t fields_coasted = 0, starts_put_right = 0;
+-  std::vector<float> acq;
++  std::vector<float> acq;  // acquisition's stretch of the sync path (kAcqS)
+   size_t acq_n = 0;
+   bool acquiring = true;
++  UpsideDown flip;  // fpvDROID: while the lock is poor, is the signal plainly the other way up? (acquire.h)
+   std::vector<uint8_t> fieldA, fieldB, frame;
+   Deinterlacer deint;
+   bool haveA = false, haveB = false;
+@@ -484,32 +489,48 @@ private:
+ 
+   // fpvDROID: lost when fewer than 40 % of the last ~2 fields' lines found their hsync (a healthy picture
+   // locks ~90 %: only the vertical interval freewheels). The spike used the ratio since acquisition. With the
+-  // hold, which takes such a signal over long before: when the fold has not shown the hsync for half a second,
+-  // or coasting for as long as the lock had lasted (LineHold::lost).
++  // hold, which takes such a signal over long before: when nothing has shown the grid to be right for half a
++  // second, neither the lines' own hsyncs nor the fold, or coasting for as long as the lock had lasted
++  // (LineHold::lost), whether the fold holds the grid or not, and however often it was re-phased meanwhile.
+   void check_lost() {
+-    if (hold.holding()) {  // the fold has the say
++    if (o.hold) {
+       if (hold.lost(T, lines)) {
+-        losses++;
+-        KP_LOGI("video: lost lock (no hsync in the fold for %.1f s), re-acquiring", hold.silent_s(T));
++        KP_LOGI("video: lost lock (nothing has shown the line grid right for %.1f s, %s), re-acquiring",
++                hold.unsure_s(T), hold.holding() ? "held by the fold" : "not held");
+         restart_acquisition();
+       }
+       return;
+     }
+-    // (with the hold, a signal whose lines do not find their hsync is one for the fold before it gets here)
+-    if (o.hold && lines >= 64) return;
+     const int window = std::min(kRecent, 2 * std_->field_lines);
+     if (recent_n < window) return;
+     if (recent_locked * 10 < recent_n * 4) {
+-      losses++;
+       KP_LOGI("video: lost lock (%d/%d recent lines), re-acquiring", recent_locked, recent_n);
+       restart_acquisition();
+     }
+   }
+ 
++  // The lock is poor: fewer than half of the lines lately found their hsync (256 lines at least since the
++  // acquisition). Not while acquiring.
++  bool poor() const { return recent_n >= 256 && 2 * recent_locked < recent_n; }
++
++  // The signal is plainly the other way up from how it was acquired (UpsideDown): it is acquired again.
++  void upside_down(const UpsideDown::Scores &s) {
++    KP_LOGI("video: lost lock (upside down: the signal scores %.2f the other way up, %.2f the way it was acquired), "
++            "re-acquiring",
++            s.other, s.own);
++    upside_down_n++;
++    restart_acquisition();
++    last_sign = levels.sign > 0 ? -1 : 1;  // (Play RX: the acquisition's preference is the other way up now)
++  }
++  uint64_t upside_down_n = 0;
++
++  // The lock is lost: the signal is acquired again.
+   void restart_acquisition() {
++    losses++;
+     loop_reset();
+     acquiring = true;
+     acq_n = 0;
++    flip.restart();
+     lines = lines_locked = 0;
+     cur_field = -1;
+     field_strips = false;
+@@ -536,22 +557,20 @@ private:
+   // a dropout) the polarity of the last lock: the transmitter and the adapter are the same ones.
+   int last_sign = 0;  // the polarity of the last lock (0: none yet)
+   void acquire() {
+-    float best = 0, bt = 0, bb = 0, bs = 0, best_raw = 0;
++    float best = 0, bs = 0, best_raw = 0;
++    LevelPair bl{};
+     for (float sgn : {+1.f, -1.f}) {
+       if (o.force_invert && sgn > 0) continue;
+-      float t, b;
+-      if (!levels.survey(acq, acq_n, sgn, t, b)) continue;
+-      const std::optional<PulseScore> ps = score_pulses(acq, acq_n, fs, sgn, 0.5f * (t + b));
++      const std::optional<PulseScore> ps = score_pulses(acq, acq_n, fs, sgn);
+       if (!ps) continue;
+-      KP_LOGD("video acq: sign %+.0f tip %.2f blank %.2f, %zu pulses, score %.2f, %zu broad", sgn, t, b, ps->pulses,
+-              ps->score, ps->broad);
++      KP_LOGD("video acq: sign %+.0f tip %.2f blank %.2f, %zu pulses, score %.2f, %zu broad", sgn, ps->levels.tip,
++              ps->levels.blank, ps->pulses, ps->score, ps->broad);
+       const float eff = ps->score + (ps->broad >= 3 ? 0.1f : 0.f) + (last_sign != 0 && sgn == static_cast<float>(last_sign) ? 0.15f : 0.f);
+       if (ps->score > 0 && eff > best) {  // (so some pulses came a line apart: there is a period)
+         best = eff;
+         best_raw = ps->score;
+         bs = sgn;
+-        bt = t;
+-        bb = b;
++        bl = ps->levels;
+         const double Tus = ps->T_us;
+         if (!o.std_force) {
+           const VideoStd &s = std::fabs(Tus - kNtsc.T_us) < std::fabs(Tus - kPal.T_us) ? kNtsc : kPal;
+@@ -562,7 +581,7 @@ private:
+     }
+     if (best_raw > 0.3f) {
+       last_sign = bs > 0 ? 1 : -1;
+-      levels.acquired(bs, bt, bb);
++      levels.acquired(bs, bl.tip, bl.blank);
+       acquiring = false;
+       line_start = -1;
+       acquisitions++;
+@@ -571,7 +590,7 @@ private:
+       if (known && std::fabs(T - *known) < 0.25) T = *known;
+       else hold.forget_period();
+       KP_LOGI("video: acquired, sync %s end, tip %.2f blank %.2f MHz, line %.3f us -> %s, score %.2f",
+-              bs > 0 ? "low" : "high", bt, bb, T / fs * 1e6, std_->name, best_raw);
++              bs > 0 ? "low" : "high", bl.tip, bl.blank, T / fs * 1e6, std_->name, best_raw);
+     }
+     // fpvDROID: a signal too weak for the above is acquired by the fold of its lines (acquire.h)
+     if (acquiring && o.hold)
+diff --git a/native/dsp/video.h b/native/dsp/video.h
+index ad68cbf..88fb4f4 100644
+--- a/native/dsp/video.h
++++ b/native/dsp/video.h
+@@ -90,6 +90,7 @@ struct DecoderStats {
+   int wide = -1;                          // the camera's widescreen signal (PAL WSS / NTSC ID-1): -1 none, 0 4:3, 1 16:9
+   uint64_t vgaps = 0;                     // times FrontEnd::gap() dropped a half-drawn field
+   uint64_t gaps_filled = 0;               // ... and the gaps of a known length bridged instead (FrontEnd::gap(lost))
++  uint64_t upside_down = 0;               // re-acquisitions of a signal acquired upside down (UpsideDown)
+   int line_gear = 0;                      // steady lines (set_steady_lines): the line loop's gear, 0 wide .. 2 narrow
+   float line_jitter_ns = 0;               // ... and the hsyncs' scatter about it (rms, ns)
+ };
+diff --git a/native/tests/weak_signal_tests.cpp b/native/tests/weak_signal_tests.cpp
+index 51f6d67..2d4cd8d 100644
+--- a/native/tests/weak_signal_tests.cpp
++++ b/native/tests/weak_signal_tests.cpp
+@@ -1,7 +1,7 @@
+ // kp_weak_signal_tests: the decoder on a weak signal made here (ctest: "weak_signal"): the hold and its fold, a fade,
+ // a weak signal from the start, nothing for a moment, a dropout, a block missing, colour in noise, the channel
+-// filter and the colour behind it, and how noisy a clean signal's sync reads. What it shares with kp_decoder_tests
+-// (decoder_tests.cpp) is in decoder_tests.h.
++// filter and the colour behind it, how noisy a clean signal's sync reads, and a signal upside down (from the start,
++// and only at first). What it shares with kp_decoder_tests (decoder_tests.cpp) is in decoder_tests.h.
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
+@@ -212,6 +212,14 @@ static void a_dropout_is_coasted_through() {
+                  (unsigned long long)bare.acquisitions);
+ }
+ 
++// The pictures of v begun from t0 s on, and before t1, as when they began, without their pixels (in_place).
++static std::vector<Picture> begun(const std::vector<Picture> &v, double t0, double t1 = 1e9) {
++  std::vector<Picture> out;
++  for (const Picture &p : v)
++    if (p.times.t_first >= kT0 + t0 && p.times.t_first < kT0 + t1) out.push_back(Picture{{}, p.times});
++  return out;
++}
++
+ // A block of samples missing from such a signal, as when the phone drops one: 30 lines and a part of a line. From
+ // there on the signal's lines are not where the grid has them, and its fields begin 30 lines early. The fold of
+ // the whole line shows where the hsync has gone, and the grid is put there; the pictures go on coming meanwhile,
+@@ -238,15 +246,8 @@ static void a_block_missing_from_a_weak_signal() {
+     const Watched w = watched(f, PictureOpts{}, nullptr, DecoderOpts{}, 18);
+     const std::vector<Picture> &got = w.pics;
+     const DecoderStats &st = w.st;
+-    // (when they began, without their pixels)
+-    const auto from = [](const std::vector<Picture> &v, double t0, double t1) {
+-      std::vector<Picture> out;
+-      for (const Picture &p : v)
+-        if (p.times.t_first >= kT0 + t0 && p.times.t_first < kT0 + t1) out.push_back(Picture{{}, p.times});
+-      return out;
+-    };
+-    const std::vector<Picture> after = from(got, 0.8, 1.6);
+-    const size_t meanwhile = from(got, 0.6, 0.8).size(), due = from(whole, 0.8, 1.6).size(), placed = in_place(whole, after);
++    const std::vector<Picture> after = begun(got, 0.8, 1.6);
++    const size_t meanwhile = begun(got, 0.6, 0.8).size(), due = begun(whole, 0.8, 1.6).size(), placed = in_place(whole, after);
+     const bool ok = st.losses == 0 && st.acquisitions == 1 && st.rephases >= 1 && st.rephases <= 2 && meanwhile >= 10 &&
+                     after.size() + 1 >= due && placed + 1 >= after.size();
+     CHECK(ok);
+@@ -649,6 +650,33 @@ static void a_signal_upside_down_is_the_same_picture() {
+   }
+ }
+ 
++// ... and a signal acquired upside down that is the right way up after it. A VTX that was just powering up passed
++// acquisition with its sync at the wrong end (2026-12-06: "sync high end ... score 0.44"); once its picture was
++// there, the grid found the picture's bright parts for pulses, re-phased from one to the next, and the lock was never
++// given up: a grey flicker until the channel was changed. Here the first 0.1 s of a clean signal in colour are
++// upside down (acquired as such, rightly), and the rest upright: the decoder sees that it is plainly the other way up
++// now (UpsideDown, acquire.h), acquires it again within a few tenths of a second, and from half a second on every
++// picture is there, in its place, the last 8 the upright signal's to a rounding.
++static void acquired_upside_down_then_upright() {
++  const double above = 1.5, tuned = above - 1.0;  // as above
++  const Signal s = coloured(1.2, 1.0);
++  Signal f = s;
++  for (size_t i = 0; i < static_cast<size_t>(0.1 * kFs); i++) f.d[i] = -f.d[i];
++  const Watched up = watch(on_a_carrier(s, 99, above), tuned), w = watch(on_a_carrier(f, 99, above), tuned);
++  const DecoderStats &st = w.st;
++  const std::vector<Picture> after = begun(w.pics, 0.5);
++  const size_t due = begun(up.pics, 0.5).size(), placed = in_place(up.pics, after);
++  const bool ok = st.losses == 1 && st.acquisitions == 2 && st.sign > 0 && st.colour && st.lock_recent > 0.9f &&
++                  after.size() == due && placed == due && same_pictures(up.pics, w.pics, 8, 3);
++  CHECK(ok);
++  if (shown(ok))
++    std::fprintf(stderr, "  acquired upside down, then upright: %llu losses, %llu acquisitions, sign %+.0f, lock %.2f; "
++                 "%zu pictures in all (upright %zu), from 0.5 s %zu of %zu, %zu in place, the last 8 the same: %s\n",
++                 (unsigned long long)st.losses, (unsigned long long)st.acquisitions, st.sign, st.lock_recent,
++                 w.pics.size(), up.pics.size(), after.size(), due, placed,
++                 same_pictures(up.pics, w.pics, 8, 3) ? "yes" : "no");
++}
++
+ int main() {
+   if (std::getenv("KP_TEST_DEBUG")) set_log_debug(true);
+   the_fold_finds_the_hsync();
+@@ -666,6 +694,7 @@ int main() {
+   the_filter_takes_of_a_colour_by_its_brightness();
+   the_colour_is_evened_out_behind_the_filter();
+   a_signal_upside_down_is_the_same_picture();
++  acquired_upside_down_then_upright();
+   std::printf("%d checks, %d failed\n", g_checks, g_failed);
+   return g_failed ? 1 : 0;
+ }
+diff --git a/native/tools/kp_replay.cpp b/native/tools/kp_replay.cpp
+index 5b9da78..84c5753 100644
+--- a/native/tools/kp_replay.cpp
++++ b/native/tools/kp_replay.cpp
+@@ -299,8 +299,8 @@ int main(int argc, char **argv) {
+                (unsigned long long)s.level_jumps, (unsigned long long)s.fields_coasted, (unsigned long long)s.starts_put_right,
+                (unsigned long long)s.holds, (unsigned long long)s.filter_changes,
+                s.lines ? 100.0 * s.lines_locked / s.lines : 0.0);
+-  std::fprintf(stderr, "gaps: %llu bridged, %llu dropped a field\n", (unsigned long long)s.gaps_filled,
+-               (unsigned long long)s.vgaps);
++  std::fprintf(stderr, "gaps: %llu bridged, %llu dropped a field; upside down %llu\n", (unsigned long long)s.gaps_filled,
++               (unsigned long long)s.vgaps, (unsigned long long)s.upside_down);
+   if (both && select) std::fprintf(stderr, "select: %lu switches (%.0f a second)\n", combiner.switches(), combiner.switches() / (done / fs));
+   std::fprintf(stderr, "cpu per second of IQ: combine %.0f ms, demod %.0f ms, decode %.0f ms\n",
+                t_combine / (done / fs) * 1e3, t_demod / (done / fs) * 1e3, t_decode / (done / fs) * 1e3);

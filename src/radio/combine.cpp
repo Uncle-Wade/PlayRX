@@ -10,10 +10,10 @@ void Combiner::reset() {
   *this = Combiner{};
 }
 
-void Combiner::process(cf *a, const cf *b, size_t n) {
+void Combiner::process(cf *a, const cf *b, size_t n, double fs) {
   while (n > 0) {
     const size_t m = std::min(n, kBlock);
-    block(a, b, m);
+    block(a, b, m, fs);
     a += m;
     b += m;
     n -= m;
@@ -46,7 +46,7 @@ inline double sum_odd(v4 v) { return static_cast<double>(v[1]) + v[3]; }
 inline double sum_all(v4 v) { return (static_cast<double>(v[0]) + v[1]) + (static_cast<double>(v[2]) + v[3]); }
 }  // namespace
 
-void Combiner::block(cf *a, const cf *b, size_t n) {
+void Combiner::block(cf *a, const cf *b, size_t n, double fs) {
   if (n == 0) return;
   float *af = reinterpret_cast<float *>(a);
   const float *bf = reinterpret_cast<const float *>(b);
@@ -115,8 +115,7 @@ void Combiner::block(cf *a, const cf *b, size_t n) {
   _c += (std::complex<double>(cr, ci) - _c) * k;
   // signal and noise of each path (M2M4); noise floored at the 12-bit quantisation and 40 dB SNR
   auto split = [](double m2, double m4, double &s, double &nz) {
-    s = std::sqrt(std::max(0.0, 2 * m2 * m2 - m4));
-    s = std::min(s, m2);
+    s = m2m4_signal(m2, m4);
     nz = std::max({m2 - s, 1e-4 * m2, 0.5});
   };
   double sa, na, sb, nb;
@@ -133,7 +132,17 @@ void Combiner::block(cf *a, const cf *b, size_t n) {
   const double ca = std::abs(_c);
   const std::complex<double> rot = ca > 0 ? _c / ca : std::complex<double>(1, 0);  // turns B into step with A
   double wa = std::sqrt(sa) / na, wb = std::sqrt(sb) / nb;
-  if (wa + wb <= 0) wa = 1, wb = 0;  // nothing on either: A as it is
+  // Neither estimate reads a signal: one path alone, by the paths' weak readings (combine.h). The readings are kept
+  // up on every block, and the path follows the weights while there are any.
+  _weak[0].block(m2a, m4a, _m2a, _m4a, n, fs);
+  _weak[1].block(m2b, m4b, _m2b, _m4b, n, fs);
+  const bool read = wa + wb > 0;
+  if (read) {
+    _alone = wb > wa;
+  } else {
+    if (_weak[1 - _alone].snr() > kSwitch * _weak[_alone].snr()) _alone = 1 - _alone;
+    wa = 1 - _alone, wb = _alone;
+  }
   const double tot = wa + wb;
   const cf wa_new(static_cast<float>(wa / tot), 0.f);
   const cf wb_new(static_cast<float>(wb / tot * rot.real()), static_cast<float>(wb / tot * rot.imag()));
@@ -165,7 +174,7 @@ void Combiner::block(cf *a, const cf *b, size_t n) {
   _sa += snra;
   _sb += snrb;
   _sc += snrc;
-  _share += snrc > 0 ? snrb / snrc : 0;
+  _share += read ? snrb / snrc : _alone;  // no signal read: the path used alone
   _coh += std::sqrt(_m2a * _m2b) > 0 ? ca / std::sqrt(_m2a * _m2b) : 0;
   const double thr = std::pow(10.0, kFadeDb / 10);
   if (snra < thr) {
