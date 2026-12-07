@@ -222,7 +222,8 @@ else()
     endif()
   endif()
   set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp src/feeds/feed_server.cpp
-                   src/timing/timing.cpp src/stream/live_out.cpp src/capture/capture_stub.cpp src/capture/net_feed.cpp)
+                   src/timing/timing.cpp src/stream/live_out.cpp src/capture/capture_stub.cpp src/capture/net_feed.cpp
+                   src/platform/keep_awake_linux.cpp)
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")
   add_executable(PlayRX ${LINUX_COMMON} src/radio/adapters.cpp)
   add_executable(PlayRX_sim ${LINUX_COMMON} ${SIM_SOURCES})

@@ -1,16 +1,20 @@
-// Windows power management for live video (header only; nothing on other systems).
+// Power management for live video (Windows here, header only; Linux keep_awake_linux.cpp, macOS mac_window.mm).
 //
-//  - keep_awake(true) while any receiver is watching video: the PC neither sleeps nor turns its screen off, on battery
-//    as on the charger (a power request: system and display required, as a video player makes). Closing the lid or
-//    pressing the power button still does what Windows is set to do for them.
+//  - keep_awake(true) while any receiver has a signal acquired (main.cpp's tick, held a minute past the last one):
+//    the computer neither sleeps nor turns its screen off, on battery as on the charger. Closing the lid or pressing
+//    the power button still does what the system is set to do for them.
+//      Windows: a power request (system and display required, as a video player makes).
+//      Linux:   a logind inhibitor (sleep, idle) through systemd-inhibit, plus the desktop's own (the session
+//               manager's on GNOME, Cinnamon, MATE; the screen saver's on KDE, Xfce ...) when there is one.
+//      macOS:   an activity (NSProcessInfo): no idle sleep, display on, not App Napped.
 //  - Power throttling ("EcoQoS", Windows 10 1709 and later): Windows runs a process it judges unimportant, such as one
 //    whose window is in the background, at a lower clock, on battery above all; the radio's threads then fall behind
 //    the stream and the picture breaks up. high_qos_thread() takes the calling thread out of it for good (the USB,
 //    DSP and decoding threads), and keep_awake() the whole process while video is on (and gives Windows its say back
-//    after).
+//    after). (macOS: radio.cpp gives those threads the user-interactive QoS class; Linux has no such throttling.)
 //
-// The calls are looked up at run time (kernel32), so the program still starts on a Windows without them, and the
-// types are this file's own, so it builds whatever Windows version the headers are set for.
+// Windows: the calls are looked up at run time (kernel32), so the program still starts on a Windows without them, and
+// the types are this file's own, so it builds whatever Windows version the headers are set for.
 #pragma once
 #ifdef _WIN32
 #include <windows.h>
@@ -86,6 +90,8 @@ inline void keep_awake(bool on) {
 #else
 namespace arx::power {
 inline void high_qos_thread() {}
-inline void keep_awake(bool) {}
+// While on: no sleep, no screen off. Call from one thread (the app's tick), as often as liked: only a change does
+// anything. (Linux: keep_awake_linux.cpp; macOS: mac_window.mm)
+void keep_awake(bool on);
 }  // namespace arx::power
 #endif

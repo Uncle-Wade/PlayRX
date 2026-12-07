@@ -102,13 +102,13 @@ Finder also works; it unpacks into Downloads. Then use that folder below.)
 
 ```bash
 cd ~
-git clone --recursive https://github.com/scerstt/PlayRX.git
+git clone https://github.com/scerstt/PlayRX.git
 cd PlayRX
-(cd third_party/kepyur && git apply ../../patches/kepyur-00*.patch)
-(cd third_party/kepyur/third_party/wifi-sdr && git fetch -q origin && git checkout -q 9433c1f && git apply ../../../../patches/wifi-sdr-000*.patch)
-(cd third_party/kepyur/third_party/wifi-sdr/external/devourer && git apply ../../../../../../patches/devourer-0001-windows-usb.patch)
-(cd third_party/kepyur/third_party/libusb && git apply ../../../../patches/libusb-0001-winusb-raw-io.patch)
 ```
+
+The build script gets the rest ready itself (`scripts/prepare-source.sh`): kepyur with the patches in `patches/`,
+and wifi-sdr, devourer and libusb as Play RX builds them, taken from the last release's source package (it
+downloads that once, about 40 MB, into `build/`).
 
 ## 5. Build
 
@@ -213,7 +213,7 @@ bash mac/build.sh --install
 ### `BUILD FAILED: third_party/kepyur is missing`
 You downloaded GitHub's green **Code → Download ZIP** (or the automatic "Source code" archives on the release
 page). Those leave out kepyur. Download **`playrx-source-<version>.tar.gz`** from the release instead, or use
-`git clone --recursive` (step 4).
+`git clone` (step 4).
 
 ### `bad interpreter: Operation not permitted` / `Permission denied` on a `.sh` file
 macOS quarantined the downloaded files. The build script clears this for its own folder; if you see it anyway:

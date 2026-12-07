@@ -1812,13 +1812,13 @@ void poll_status() {
     refresh_adapters();  // no-op while one is still running
   }
   wsdr::set_usb3_recovery(g_settings.usb3_recovery);  // read by each receiver at its next stream start
-  bool watching = false;  // any receiver watching video: the PC kept awake (keep_awake.h)
+  bool acquired = false;  // any receiver with a signal acquired: the computer kept awake (keep_awake.h)
   for (int i = 1; i <= kMaxSlots; i++) {
     Slot *s = g_app.slots[i].get();
     if (!s) continue;
     if (s->rx.radio && !s->rx.opening) {
       s->rx.status = s->rx.radio->status_json();
-      if (jstr(s->rx.status, "mode") == "watch") watching = true;
+      if (!parked(i) && jbool(s->rx.status, "acquired")) acquired = true;  // (a warm spare: nobody watches it)
       s->rx.radio->set_hd(g_settings.hd);  // HD picture (a radio can move between slots: set every tick)
       s->rx.radio->set_sharp_osd(g_settings.sharp_osd);
       s->rx.radio->set_battery(g_settings.battery);
@@ -1835,16 +1835,17 @@ void poll_status() {
     publish_info(i);
   }
   {
-    // (held a minute past the last watching: an adapter that drops out and is opened again, a channel change, is
-    // not a moment for a PC that has been idle all along to go to sleep)
-    static int64_t last_watch = INT64_MIN / 2;
-    if (watching) last_watch = now_ms();
-    const bool awake = now_ms() - last_watch < 60000;
+    // Only while a transmitter's signal is acquired: adapters plugged in and watching a channel with no quad on it
+    // leave the computer to sleep as usual. Held a minute past the last signal: a quad that browns out (its VTX
+    // restarting), a crash, a channel change or an adapter opened again is not a moment for the screen to go off.
+    static int64_t last_signal = INT64_MIN / 2;
+    if (acquired) last_signal = now_ms();
+    const bool awake = now_ms() - last_signal < 60000;
     static bool was = false;
     if (awake != was) {
       was = awake;
-      KP_LOGI("power: %s", awake ? "watching video: the PC kept awake (no sleep, screen on, not throttled)"
-                                 : "no video watched for a minute: the PC may sleep again");
+      KP_LOGI("power: %s", awake ? "signal acquired: the computer kept awake (no sleep, screen on, not throttled)"
+                                 : "no signal for a minute: the computer may sleep again");
     }
     arx::power::keep_awake(awake);
   }

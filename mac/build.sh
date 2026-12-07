@@ -41,7 +41,7 @@ say "== Play RX $VERSION for macOS ($(uname -m), macOS $(sw_vers -productVersion
 # ("bad interpreter: Operation not permitted" from fw/mips-stub.sh, which the build runs as a program).
 # Clear it for this folder only, and make sure the scripts the build runs are executable.
 xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
-chmod +x "$ROOT"/fw/*.sh "$ROOT"/mac/*.sh 2>/dev/null || true
+chmod +x "$ROOT"/fw/*.sh "$ROOT"/mac/*.sh "$ROOT"/scripts/*.sh 2>/dev/null || true
 
 say "== 1/5 tools"
 if ! xcode-select -p >/dev/null 2>&1; then
@@ -58,7 +58,10 @@ say "   Homebrew: $(brew --prefix)"
 say "   installing / updating cmake ninja pkg-config libusb jpeg-turbo (a few minutes the first time)"
 brew install cmake ninja pkg-config libusb jpeg-turbo >>"$LOG" 2>&1 || fail "brew install (try: brew update && brew doctor)"
 BREW=$(brew --prefix)
-[ -f third_party/kepyur/native/CMakeLists.txt ] || fail "third_party/kepyur is missing: use the playrx-source-<version>.tar.gz from Releases, or clone with --recursive (docs/INSTALL-MAC.md)"
+# kepyur with Play RX's patches and the radio libraries: in place in a release's source package; a git clone is set up
+say "   the source: kepyur with Play RX's patches, and the radio libraries (scripts/prepare-source.sh)"
+bash scripts/prepare-source.sh 2>&1 | tee -a "$LOG" | sed 's/^prepare-source: /   /'
+[ "${PIPESTATUS[0]}" = 0 ] || fail "getting the source ready (scripts/prepare-source.sh; above)"
 
 say "== 2/5 build (2-5 minutes)"
 TARGETS="PlayRX"

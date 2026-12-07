@@ -420,9 +420,11 @@ void Radio::dsp_loop() {
       _live_kind = Kind::Analog;
       _lv_comp_db = _lv_comp_next = 0;
       _lv_comp_delay = 0;
-      if (mode == Mode::Watch) {
+      {
         std::lock_guard<std::mutex> l(_m);
-        _live_kind = _watch_kind;
+        if (mode == Mode::Watch) _live_kind = _watch_kind;
+        _vstats = DecoderStats{};  // (the decoder before: its picture numbers are not this watch's)
+        _fps = 0;
       }
       if (mode == Mode::Watch && _live_kind == Kind::Hdz) {
         double hz;
@@ -1005,6 +1007,11 @@ void Radio::decode_loop() {
       cur = blk.fe;
       _frames_at_last = 0;
       _fps_t0_ms = now_ms();
+      // a new decoder (a new watch, a warm spare handed to a feed): nothing acquired until it says so (the last
+      // decoder's numbers would keep the computer awake for a channel nobody is on)
+      std::lock_guard<std::mutex> l(_m);
+      _vstats = DecoderStats{};
+      _fps = 0;
     }
     // whole pictures built on a thread of their own: low latency, and two-core decoding (a third core for them)
     cur->set_async_frames(_lowlat.load(std::memory_order_relaxed) || more_cores());
@@ -1203,6 +1210,13 @@ std::string Radio::status_json() {
     << ",\"start_retries\":" << rs.start_retries << ",\"gapped\":" << (rs.gapped ? "true" : "false") << ",\"dsp_load\":" << _load << ",\"decode_load\":" << _dload;
   if (_mode == Mode::Scan) o << ",\"scan_step\":" << _step << ",\"scan_steps\":" << _plan.size();
   o << ",\"kind\":\"" << kind_name(_watch_kind) << "\"";
+  {
+    // a signal acquired: a transmitter's picture is being decoded (analog: the line and field timing found, also
+    // through a weak spell the hold rides out; HDZero: its sync, with frames). The app keeps the computer awake on it.
+    const bool acquired = _mode == Mode::Watch &&
+                          (_watch_kind == Kind::Hdz ? _hstat.locked && _hfps > 0 : !_vstats.acquiring);
+    o << ",\"acquired\":" << (acquired ? "true" : "false");
+  }
   if (_mode == Mode::Watch && _watch_kind == Kind::Hdz) status_hdz(o);
   else o << ",\"video\":{\"locked\":" << (!_vstats.acquiring && _vstats.lock_recent > 0.5f ? "true" : "false")
     << ",\"lock\":" << _vstats.lock_recent << ",\"std\":" << jstr(_vstats.std_name) << ",\"fps\":" << _fps

@@ -45,7 +45,9 @@ fail() {
   exit 1
 }
 DEST=/opt/play-rx
-[ -f third_party/kepyur/native/CMakeLists.txt ] || fail "third_party/kepyur is missing: use the playrx-source-<version>.tar.gz from Releases, or clone with --recursive (docs/INSTALL-LINUX.md)"
+# a release's source package has kepyur in place; a git clone gets it in step 2; GitHub's "Download ZIP" has neither
+[ -f third_party/kepyur/native/CMakeLists.txt ] || [ -e .git ] ||
+  fail "third_party/kepyur is missing: use the playrx-source-<version>.tar.gz from Releases, or git clone (docs/INSTALL-LINUX.md)"
 
 # a Raspberry Pi (headless service, its exact processor) or a PC (the app window)
 MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo "")
@@ -60,20 +62,20 @@ case "$MODEL" in *"Raspberry Pi"* | *"Compute Module"*) PI=1 ;; esac
 WINDOW=$((1 - PI))   # a PC: the app window (WebKitGTK)
 
 say "== Play RX $VERSION for Linux ($(uname -m))"
-say "== 1/6 packages (compiler, CMake, Ninja, libusb, libjpeg-turbo$([ "$WINDOW" = 1 ] && echo ", WebKitGTK for the window"))"
+say "== 1/7 packages (compiler, CMake, Ninja, libusb, libjpeg-turbo$([ "$WINDOW" = 1 ] && echo ", WebKitGTK for the window"))"
 if command -v apt-get >/dev/null 2>&1; then
   sudo apt-get update -qq >>"$LOG" 2>&1 || fail "apt-get update"
-  sudo apt-get install -y -qq build-essential cmake ninja-build pkg-config libusb-1.0-0-dev libturbojpeg0-dev xxd \
+  sudo apt-get install -y -qq build-essential cmake ninja-build pkg-config libusb-1.0-0-dev libturbojpeg0-dev xxd git curl \
     >>"$LOG" 2>&1 || fail "apt-get install"
   [ "$WINDOW" = 1 ] && { sudo apt-get install -y -qq libwebkit2gtk-4.1-dev >>"$LOG" 2>&1 || WINDOW=0; }
 elif command -v dnf >/dev/null 2>&1; then
-  sudo dnf install -y gcc-c++ make cmake ninja-build pkgconf-pkg-config libusb1-devel turbojpeg-devel vim-common \
+  sudo dnf install -y gcc-c++ make cmake ninja-build pkgconf-pkg-config libusb1-devel turbojpeg-devel vim-common git curl \
     >>"$LOG" 2>&1 || fail "dnf install"
   [ "$WINDOW" = 1 ] && { sudo dnf install -y webkit2gtk4.1-devel >>"$LOG" 2>&1 || WINDOW=0; }
 elif command -v pacman >/dev/null 2>&1; then
-  sudo pacman -S --needed --noconfirm base-devel cmake ninja pkgconf libusb libjpeg-turbo xxd >>"$LOG" 2>&1 ||
-    sudo pacman -S --needed --noconfirm base-devel cmake ninja pkgconf libusb libjpeg-turbo tinyxxd >>"$LOG" 2>&1 ||
-    sudo pacman -S --needed --noconfirm base-devel cmake ninja pkgconf libusb libjpeg-turbo vim >>"$LOG" 2>&1 ||
+  sudo pacman -S --needed --noconfirm base-devel cmake ninja pkgconf libusb libjpeg-turbo xxd git curl >>"$LOG" 2>&1 ||
+    sudo pacman -S --needed --noconfirm base-devel cmake ninja pkgconf libusb libjpeg-turbo tinyxxd git curl >>"$LOG" 2>&1 ||
+    sudo pacman -S --needed --noconfirm base-devel cmake ninja pkgconf libusb libjpeg-turbo vim git curl >>"$LOG" 2>&1 ||
     fail "pacman -S"
   [ "$WINDOW" = 1 ] && { sudo pacman -S --needed --noconfirm webkit2gtk-4.1 >>"$LOG" 2>&1 || WINDOW=0; }
 else
@@ -82,7 +84,11 @@ fi
 command -v xxd >/dev/null 2>&1 || fail "xxd is missing (Debian/Ubuntu: sudo apt install xxd; older: vim-common; Arch: tinyxxd)"
 [ "$PI" = 0 ] && [ "$WINDOW" = 0 ] && say "   WebKitGTK could not be installed: no app window, Play RX runs in the browser only"
 
-say "== 2/6 the adapters: USB access, and Linux's own Wi-Fi driver kept off them"
+say "== 2/7 source: kepyur with Play RX's patches, and the radio libraries (scripts/prepare-source.sh)"
+bash scripts/prepare-source.sh 2>&1 | tee -a "$LOG" | sed 's/^prepare-source: /   /'
+[ "${PIPESTATUS[0]}" = 0 ] || fail "getting the source ready (scripts/prepare-source.sh; above)"
+
+say "== 3/7 the adapters: USB access, and Linux's own Wi-Fi driver kept off them"
 sudo install -m 644 linux/60-play-rx-rtl8812bu.rules /etc/udev/rules.d/ || fail "udev rule"
 sudo install -m 644 linux/play-rx-blacklist.conf /etc/modprobe.d/ || fail "driver blacklist"
 sudo udevadm control --reload-rules
@@ -100,7 +106,7 @@ if [ "$PI" = 0 ]; then
   echo "@plugdev - nice -10" | sudo tee /etc/security/limits.d/90-play-rx.conf >/dev/null
 fi
 
-say "== 3/6 build (2-5 minutes on a PC, 10-20 minutes on a Raspberry Pi)"
+say "== 4/7 build (2-5 minutes on a PC, 10-20 minutes on a Raspberry Pi)"
 MEM=$(awk '/MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
 JOBS=$(nproc 2>/dev/null || echo 2)
 [ "$JOBS" -gt 8 ] && JOBS=8
@@ -120,7 +126,7 @@ cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="$
 ninja -C build/linux -j "$JOBS" $TARGETS 2>&1 | tee -a "$LOG" | grep -E "^\[[0-9]+/[0-9]+\]" | awk 'NR % 10 == 0 {print "   " $1}'
 [ "${PIPESTATUS[0]}" = 0 ] || fail "compile"
 
-say "== 4/6 install to $DEST"
+say "== 5/7 install to $DEST"
 if systemctl is-active --quiet play-rx 2>/dev/null; then sudo systemctl stop play-rx; fi
 pkill -x play-rx 2>/dev/null && sleep 2   # the app, if it is open: the new version replaces it
 sudo mkdir -p "$DEST"
@@ -140,7 +146,7 @@ if [ "$PI" = 0 ]; then
 fi
 
 if [ "$SERVICE" = 1 ]; then
-  say "== 5/6 start at boot (systemd service play-rx, running as $ME)"
+  say "== 6/7 start at boot (systemd service play-rx, running as $ME)"
   command -v systemctl >/dev/null 2>&1 || fail "systemd not found: run with --no-service and start $DEST/play-rx yourself"
   sed "s/@USER@/$ME/" linux/play-rx.service.in | sudo tee /etc/systemd/system/play-rx.service >/dev/null
   sudo systemctl daemon-reload
@@ -152,13 +158,13 @@ else
   # no service; an earlier install's is switched off (the app and the service would both want the adapters)
   if [ -f /etc/systemd/system/play-rx.service ]; then
     sudo systemctl disable --now play-rx >>"$LOG" 2>&1 || true
-    say "== 5/6 the play-rx service from an earlier install: switched off (no start at boot)"
+    say "== 6/7 the play-rx service from an earlier install: switched off (no start at boot)"
   else
-    say "== 5/6 no service: Play RX runs when you start it"
+    say "== 6/7 no service: Play RX runs when you start it"
   fi
 fi
 
-say "== 6/6 done: Play RX $VERSION is installed"
+say "== 7/7 done: Play RX $VERSION is installed"
 say ""
 if [ "$PI" = 0 ] && [ "$SERVICE" = 0 ]; then
   say "Start it from the applications menu: Play RX (or in a terminal: $DEST/play-rx)."

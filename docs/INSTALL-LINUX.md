@@ -49,18 +49,19 @@ cd playrx-source-$V
 (No `wget`? `sudo apt install wget`, or use `curl -LO <the same address>`. Or download the file in a browser and
 unpack it from your Downloads folder.)
 
-**Or with git** (for developers):
+**Or with git** (for developers, or a branch that has no release yet):
 
 ```bash
 sudo apt install git
 cd ~
-git clone --recursive https://github.com/scerstt/PlayRX.git
+git clone https://github.com/scerstt/PlayRX.git
 cd PlayRX
-(cd third_party/kepyur && git apply ../../patches/kepyur-00*.patch)
-(cd third_party/kepyur/third_party/wifi-sdr && git fetch -q origin && git checkout -q 9433c1f && git apply ../../../../patches/wifi-sdr-000*.patch)
-(cd third_party/kepyur/third_party/wifi-sdr/external/devourer && git apply ../../../../../../patches/devourer-0001-windows-usb.patch)
-(cd third_party/kepyur/third_party/libusb && git apply ../../../../patches/libusb-0001-winusb-raw-io.patch)
 ```
+
+The install script gets the rest ready itself (`scripts/prepare-source.sh`, step 2 below): kepyur with the patches
+in `patches/`, and wifi-sdr, devourer and libusb as Play RX builds them, taken from the last release's source
+package (it downloads that once, about 40 MB, into `build/`). After a `git pull`, run the install script again: it brings
+kepyur and its patches up to date.
 
 ## 3. Install
 
@@ -70,16 +71,18 @@ In that folder:
 bash linux/install.sh
 ```
 
-It shows 6 steps, and everything also goes into `install.log` in that folder:
+It shows 7 steps, and everything also goes into `install.log` in that folder:
 
-1. **packages:** compiler, CMake, Ninja, pkg-config, libusb, libjpeg-turbo, xxd (and on a PC WebKitGTK, for the window);
-2. **the adapters:** a udev rule so Play RX can use them without root, and Linux's own RTL8812BU Wi-Fi drivers
+1. **packages:** compiler, CMake, Ninja, pkg-config, libusb, libjpeg-turbo, xxd, git, curl (and on a PC WebKitGTK,
+   for the window);
+2. **source:** a git clone gets kepyur, its patches and the radio libraries (a release's source archive has them);
+3. **the adapters:** a udev rule so Play RX can use them without root, and Linux's own RTL8812BU Wi-Fi drivers
    (`rtw88_8822bu`, `88x2bu`) blocked so they don't take the adapters (other Wi-Fi cards are not affected);
-3. **build;**
-4. **install** to `/opt/play-rx`;
-5. **a PC:** **Play RX** in the applications menu (a service from an earlier install is switched off); **a Raspberry
+4. **build;**
+5. **install** to `/opt/play-rx`;
+6. **a PC:** **Play RX** in the applications menu (a service from an earlier install is switched off); **a Raspberry
    Pi:** the `play-rx` service, started now and at every boot, running as you;
-6. the addresses to open.
+7. the addresses to open.
 
 Options: `--service` runs it as the headless service on a PC too; `--no-service` installs a Pi without the service
 (start it yourself with `/opt/play-rx/play-rx`, stop it with Ctrl+C); `--sim` also builds the simulator (see [Trying it without adapters](#trying-it-without-adapters)).
@@ -166,7 +169,7 @@ On a 1–2 GB Pi, more swap helps: `sudo dphys-swapfile swapoff`, set `CONF_SWAP
 
 ### `BUILD FAILED`/`INSTALL FAILED: third_party/kepyur is missing`
 You downloaded GitHub's green **Code → Download ZIP** (or the automatic "Source code" archives). Those leave out
-kepyur. Use **`playrx-source-<version>.tar.gz`** from the release, or `git clone --recursive` (step 2).
+kepyur. Use **`playrx-source-<version>.tar.gz`** from the release, or `git clone` (step 2).
 
 ### `INSTALL FAILED: the service stopped`
 `journalctl -u play-rx -n 50` says why. Common ones:

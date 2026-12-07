@@ -1,5 +1,6 @@
 // Cocoa helpers for the app window on macOS (see mac_window.h). Built with ARC.
 #include "mac_window.h"
+#include "keep_awake.h"
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
@@ -137,3 +138,24 @@ void mac_webview_dialogs(void *wkwebview) {
   web.UIDelegate = nil;
   web.UIDelegate = d;
 }
+
+// keep_awake.h: while a signal is acquired, an activity that keeps the Mac from idle sleep, keeps the display on and
+// keeps the app out of App Nap (its window in the background must not slow the radio down). Lid and power button
+// as macOS is set. Called from the app's tick (not the main thread): NSProcessInfo's activities are thread-safe.
+namespace arx::power {
+void keep_awake(bool on) {
+  static bool now = false;
+  static id<NSObject> activity = nil;
+  if (on == now) return;
+  now = on;
+  NSProcessInfo *pi = [NSProcessInfo processInfo];
+  if (on) {
+    activity = [pi beginActivityWithOptions:(NSActivityUserInitiated | NSActivityIdleDisplaySleepDisabled |
+                                             NSActivityLatencyCritical)
+                                     reason:@"Play RX is showing live video"];
+  } else if (activity) {
+    [pi endActivity:activity];
+    activity = nil;
+  }
+}
+}  // namespace arx::power

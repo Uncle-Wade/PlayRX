@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Gets the third-party code ready to build Play RX on Linux and macOS (linux/install.sh and mac/build.sh run it; on
+# Windows scripts/build-windows.sh does the same). Safe to run again: what is in place already is left alone.
+#  - kepyur at the commit this repository records, with patches/kepyur-00*.patch;
+#  - wifi-sdr, devourer and libusb as Play RX builds them: wifi-sdr 9433c1f with Play RX's patches. That commit is
+#    not on wifi-sdr's public branches, so they are taken from Play RX's last release source package
+#    (playrx-source-<version>.tar.gz, from the GitHub release, kept in build/), where they are in place, patched.
+# A release's source package has all of this in place already (no git needed); a git clone of this repository (any
+# branch, with or without --recursive) is set up here.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+K=third_party/kepyur
+REL=0.9.3.43  # the release whose source package carries the radio libraries (as scripts/build-windows.sh)
+die() { echo "prepare-source: $*" >&2; exit 1; }
+
+if [ -e .git ]; then
+  command -v git >/dev/null 2>&1 || die "git is missing"
+  WANT=$(git ls-tree HEAD "$K" 2>/dev/null | awk '{print $3}')
+  HAVE=$(git -C "$K" rev-parse HEAD 2>/dev/null || echo none)
+  if [ -n "$WANT" ] && [ "$HAVE" != "$WANT" ]; then
+    # kepyur missing, or at another commit (a clone made before a pull: its older patches are on it). Those are
+    # Play RX's own patches, so they come off; anything changed in there is kept in build/ first.
+    if [ "$HAVE" != none ] && [ -n "$(git -C "$K" status --porcelain -- native 2>/dev/null)" ]; then
+      mkdir -p build
+      git -C "$K" diff -- native > build/kepyur-changes-before-update.diff 2>/dev/null
+      echo "   kepyur had changes at another commit: kept in build/kepyur-changes-before-update.diff, then reset"
+      git -C "$K" checkout -q -f -- native
+      git -C "$K" clean -q -fd -- native
+    fi
+    echo "   kepyur ${WANT:0:7} (git submodule update)"
+    git submodule sync -q -- "$K"
+    git submodule update --init --force -- "$K" || die "git submodule update (kepyur): check the internet connection"
+  fi
+  [ -f "$K/native/CMakeLists.txt" ] || die "third_party/kepyur is missing after git submodule update"
+  PATCHES=(patches/kepyur-00*.patch)
+  # how many are in already: none on a clean tree; else the last one that comes off again (a pull can bring new
+  # ones: those go on top)
+  DONE=-1
+  if git -C "$K" diff --quiet -- native && [ -z "$(git -C "$K" status --porcelain -- native)" ]; then
+    DONE=0
+  else
+    for ((j = ${#PATCHES[@]}; j >= 1; j--)); do
+      if git -C "$K" apply --reverse --check "../../${PATCHES[j-1]}" 2>/dev/null; then DONE=$j; break; fi
+    done
+  fi
+  [ "$DONE" -ge 0 ] || die "third_party/kepyur has changes that are not patches/:
+  git -C $K checkout -- native && git -C $K clean -fd -- native, then run this again"
+  for ((j = DONE; j < ${#PATCHES[@]}; j++)); do
+    echo "   ${PATCHES[j]}"
+    git -C "$K" apply "../../${PATCHES[j]}" || die "applying ${PATCHES[j]}"
+  done
+  [ "$DONE" -eq ${#PATCHES[@]} ] && echo "   kepyur and its patches: in place"
+fi
+[ -f "$K/native/CMakeLists.txt" ] ||
+  die "third_party/kepyur is missing: use the playrx-source-<version>.tar.gz from Releases, or git clone this repository"
+
+if grep -qs "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h" && [ -f "$K/third_party/libusb/configure.ac" ]; then
+  echo "   wifi-sdr, devourer, libusb: in place"
+  exit 0
+fi
+mkdir -p build
+TGZ="build/playrx-source-$REL.tar.gz"
+if [ ! -s "$TGZ" ]; then
+  URL="https://github.com/scerstt/PlayRX/releases/download/v$REL/playrx-source-$REL.tar.gz"
+  echo "   wifi-sdr, devourer, libusb: downloading Play RX $REL's source package (about 40 MB)"
+  { curl -fsSL --retry 3 -o "$TGZ.part" "$URL" || wget -q -O "$TGZ.part" "$URL"; } || { rm -f "$TGZ.part"; die "downloading $URL"; }
+  mv "$TGZ.part" "$TGZ"
+fi
+rm -rf "$K/third_party/wifi-sdr" "$K/third_party/libusb"
+mkdir -p "$K/third_party"
+tar xmzf "$TGZ" -C "$K/third_party" --strip-components=4 \
+  "playrx-source-$REL/third_party/kepyur/third_party/wifi-sdr" "playrx-source-$REL/third_party/kepyur/third_party/libusb" ||
+  die "unpacking $TGZ (delete it and run this again)"
+# That package was made on Windows, with Windows line ends (CR LF) in its text files: back to Unix ones, which every
+# tool here takes (permissions kept: cat into the same file)
+grep -rlI $'\r' "$K/third_party/wifi-sdr" "$K/third_party/libusb" | while IFS= read -r f; do
+  tr -d '\r' < "$f" > "$f.lf" && cat "$f.lf" > "$f"
+  rm -f "$f.lf"
+done
+grep -qs "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h" || die "$TGZ does not have Play RX's wifi-sdr"
+echo "   wifi-sdr, devourer, libusb: taken from $TGZ"
