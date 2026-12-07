@@ -147,7 +147,14 @@ ninja -C build/linux -j "$JOBS" $TARGETS 2>&1 | tee -a "$LOG" | grep -E "^\[[0-9
 
 say "== 5/7 install to $DEST"
 if systemctl is-active --quiet play-rx 2>/dev/null; then sudo systemctl stop play-rx; fi
-pkill -x play-rx 2>/dev/null && sleep 2   # the app, if it is open: the new version replaces it
+# the app, if it is open (found by its program file: it names its main thread "window", so not by name); it closes its
+# radios in order on SIGTERM, then exits
+APP_RE="^/opt/play-rx/play-rx( |\$)"
+if pgrep -f "$APP_RE" >/dev/null 2>&1; then
+  pkill -f "$APP_RE" 2>/dev/null
+  for _ in $(seq 1 20); do pgrep -f "$APP_RE" >/dev/null 2>&1 || break; sleep 0.5; done
+  pkill -9 -f "$APP_RE" 2>/dev/null && sleep 1
+fi
 sudo mkdir -p "$DEST"
 sudo install -m 755 build/linux/play-rx "$DEST/play-rx"   # (the simulator stays in build/linux: it keeps its data next to itself)
 sudo rm -rf "$DEST/web.new"

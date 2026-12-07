@@ -43,8 +43,25 @@ if [ -e .git ]; then
       if git -C "$K" apply --reverse --check "../../${PATCHES[j-1]}" 2>/dev/null; then DONE=$j; break; fi
     done
   fi
-  [ "$DONE" -ge 0 ] || die "third_party/kepyur has changes that are not patches/:
-  git -C $K checkout -- native && git -C $K clean -fd -- native, then run this again"
+  if [ "$DONE" -gt 0 ]; then
+    # exactly patches 1..DONE, nothing more? (a pull can also take a patch away or change one: the tree is then
+    # put back to kepyur's own and all of them applied again)
+    IDX=$(mktemp)
+    GIT_INDEX_FILE=$IDX git -C "$K" read-tree HEAD
+    for ((j = 0; j < DONE; j++)); do GIT_INDEX_FILE=$IDX git -C "$K" apply --cached "../../${PATCHES[j]}" 2>/dev/null || DONE=-1; done
+    [ "$DONE" -gt 0 ] && ! GIT_INDEX_FILE=$IDX git -C "$K" diff --quiet -- native && DONE=-1
+    rm -f "$IDX"
+  fi
+  if [ "$DONE" -lt 0 ]; then
+    # kepyur's tree is not this repository's patches (an older or newer set of them, or a change made by hand):
+    # kept in build/, then kepyur put back to its own and the patches applied afresh
+    mkdir -p build
+    git -C "$K" diff -- native > build/kepyur-changes-before-update.diff 2>/dev/null
+    echo "   kepyur's tree did not match patches/: kept in build/kepyur-changes-before-update.diff, patches applied afresh"
+    git -C "$K" checkout -q -f -- native
+    git -C "$K" clean -q -fd -- native
+    DONE=0
+  fi
   for ((j = DONE; j < ${#PATCHES[@]}; j++)); do
     echo "   ${PATCHES[j]}"
     git -C "$K" apply "../../${PATCHES[j]}" || die "applying ${PATCHES[j]}"

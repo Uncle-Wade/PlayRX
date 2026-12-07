@@ -13,7 +13,14 @@ if systemctl list-unit-files play-rx.service >/dev/null 2>&1; then
   sudo rm -f /etc/systemd/system/play-rx.service
   sudo systemctl daemon-reload
 fi
-pkill -x play-rx 2>/dev/null && sleep 2   # the app, if it is open
+# the app, if it is open (found by its program file: it names its main thread "window", so not by name); it closes its
+# radios in order on SIGTERM, then exits
+APP_RE="^/opt/play-rx/play-rx( |\$)"
+if pgrep -f "$APP_RE" >/dev/null 2>&1; then
+  pkill -f "$APP_RE" 2>/dev/null
+  for _ in $(seq 1 20); do pgrep -f "$APP_RE" >/dev/null 2>&1 || break; sleep 0.5; done
+  pkill -9 -f "$APP_RE" 2>/dev/null && sleep 1
+fi
 sudo rm -f /etc/udev/rules.d/60-play-rx-rtl8812bu.rules /etc/modprobe.d/play-rx-blacklist.conf
 sudo rm -f /usr/share/applications/play-rx.desktop /etc/security/limits.d/90-play-rx.conf
 sudo udevadm control --reload-rules 2>/dev/null || true
