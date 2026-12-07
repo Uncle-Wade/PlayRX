@@ -5,7 +5,24 @@ software-defined radios. Each adapter receives one transmitter; Play RX decodes 
 window, as OBS sources, as streams for FPV Trackside and (on Windows) as webcams for other programs.
 
 Built on [kepyur](https://github.com/gilankpam/kepyur), which does the radio and the video decoding through
-[wifi-sdr](https://github.com/gilankpam/wifi-sdr) and [devourer](https://github.com/OpenIPC/devourer).
+[wifi-sdr](https://github.com/gilankpam/wifi-sdr) and [devourer](https://github.com/OpenIPC/devourer). The
+decoder is [fpvDROID](https://github.com/Auburn/fpvDROID)'s analog decoder, as kepyur carries it.
+
+This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's different here (0.9.4):
+
+- **The decoder moved to kepyur `3c9f51d`** (fpvDROID's decoder), with Play RX's picture work carried over onto it
+  (smooth lines, sparkle repair, HD / Sharp OSD, low latency lines) and **steady lines**: a line timing loop that
+  settles in on a good signal, for edges that don't shimmer.
+- **fpvDROID's fixes since then:** a picture locked upside down while a VTX boots is acquired again the right way
+  up ([#44](https://github.com/Auburn/fpvDROID/pull/44)), and a weak antenna no longer drags diversity down
+  ([#42](https://github.com/Auburn/fpvDROID/pull/42)).
+- **DVR** (Windows): record a feed to MP4, below.
+- **Busy laptops:** USB data the PC fell behind on is bridged instead of breaking the picture, *Keep up on a busy
+  PC* draws 30 pictures a second while the PC can't keep up with 60 (and goes back by itself), a battery saver,
+  the PC kept awake while you watch, and a replugged adapter locks again.
+- Fix: on Windows, a web request that timed out while the app was busy could crash it.
+
+The kepyur changes are in [patches/](patches/README.md).
 
 > **Status: experimental.** It works on the hardware it was developed with (TP-Link Archer T4U v3 and Cudy
 > AC1300 adapters on USB 3); other PCs and adapters may behave differently. Not affiliated with Realtek, TP-Link,
@@ -41,7 +58,9 @@ Built on [kepyur](https://github.com/gilankpam/kepyur), which does the radio and
   and other computers (on Linux it is always on).
 - **DVR (Windows):** the ● button on a feed records it to an MP4 in Videos\Play RX DVR: the picture as shown, at
   its full size (720 × 484, PAL 720 × 576) and 60 pictures a second, HEVC or H.264 at a constant quality, encoded
-  by the PC's own video encoder (Intel Quick Sync, NVIDIA, AMD) where it has one.
+  by the PC's own video encoder (Intel Quick Sync, NVIDIA, AMD) where it has one. Settings → Video out → DVR:
+  the format (HEVC files are about half the size; H.264 plays anywhere, keeps all 484 NTSC lines and stays playable
+  if the PC dies mid-recording) and the quality (like a CRF; Very high by default, a master to edit or compress later).
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
@@ -106,7 +125,7 @@ its patches, the radio libraries from the last release's source package, libusb)
 `build\run\PlayRX.exe`. Or step by step, in an MSYS2 **UCRT64** shell:
 
 ```bash
-git clone --recursive https://github.com/scerstt/PlayRX.git && cd PlayRX
+git clone --recursive https://github.com/Uncle-Wade/PlayRX.git && cd PlayRX
 scripts/setup-msys2.sh            # GCC, CMake, Ninja, libusb, webview, NSIS (once)
 scripts/build-libusb.sh           # libusb with WinUSB RAW_IO, needed for 40 MS/s (once; optional at 20 MS/s)
 # kepyur is used unchanged upstream plus the patches in patches/ (see patches/README.md):

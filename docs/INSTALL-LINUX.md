@@ -35,13 +35,13 @@ Type or paste each command and press **Enter**. Run them as **your normal user**
 ## 2. Get the source
 
 **Recommended: the release's source archive.** It already contains everything (kepyur, its submodules and the
-patches applied), so no git is needed. Replace `0.9.2.80` with the newest version on the
-[Releases](https://github.com/scerstt/PlayRX/releases) page:
+patches applied), so no git is needed. Replace `0.9.4.0` with the newest version on the
+[Releases](https://github.com/Uncle-Wade/PlayRX/releases) page:
 
 ```bash
 cd ~
-V=0.9.2.80
-wget https://github.com/scerstt/PlayRX/releases/download/v$V/playrx-source-$V.tar.gz
+V=0.9.4.0
+wget https://github.com/Uncle-Wade/PlayRX/releases/download/v$V/playrx-source-$V.tar.gz
 tar xzf playrx-source-$V.tar.gz
 cd playrx-source-$V
 ```
@@ -54,7 +54,7 @@ unpack it from your Downloads folder.)
 ```bash
 sudo apt install git
 cd ~
-git clone https://github.com/scerstt/PlayRX.git
+git clone https://github.com/Uncle-Wade/PlayRX.git
 cd PlayRX
 ```
 

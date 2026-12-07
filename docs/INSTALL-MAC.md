@@ -86,7 +86,7 @@ You don't need to install anything else with brew by hand: the build script runs
 **Recommended: the release's source archive.** It already contains everything (kepyur, its submodules and the
 patches applied), so no git is needed.
 
-1. Open [Releases](https://github.com/scerstt/PlayRX/releases) and download **`playrx-source-<version>.tar.gz`** (the newest).
+1. Open [Releases](https://github.com/Uncle-Wade/PlayRX/releases) and download **`playrx-source-<version>.tar.gz`** (the newest).
 2. Unpack it into your home folder:
 
 ```bash
@@ -95,14 +95,14 @@ tar xzf ~/Downloads/playrx-source-*.tar.gz
 ls -d ~/playrx-source-*
 ```
 
-The last line shows the folder, e.g. `/Users/you/playrx-source-0.9.2.80`. (Double-clicking the archive in
+The last line shows the folder, e.g. `/Users/you/playrx-source-0.9.4.0`. (Double-clicking the archive in
 Finder also works; it unpacks into Downloads. Then use that folder below.)
 
 **Or with git** (for developers; the Command Line Tools include git):
 
 ```bash
 cd ~
-git clone https://github.com/scerstt/PlayRX.git
+git clone https://github.com/Uncle-Wade/PlayRX.git
 cd PlayRX
 ```
 
@@ -115,7 +115,7 @@ downloads that once, about 40 MB, into `build/`).
 Go into the folder from step 4 and run the build script with `bash` (replace the version with yours):
 
 ```bash
-cd ~/playrx-source-0.9.2.80
+cd ~/playrx-source-0.9.4.0
 bash mac/build.sh --install
 ```
 
@@ -159,14 +159,14 @@ stay. The old source folder can be deleted.
 
 1. Quit Play RX and drag **Applications → Play RX** to the Bin.
 2. Your settings (optional): `rm -rf ~/Library/Application\ Support/Play\ RX`
-3. The source folder (e.g. `rm -rf ~/playrx-source-0.9.2.80`).
+3. The source folder (e.g. `rm -rf ~/playrx-source-0.9.4.0`).
 4. The Homebrew packages, only if nothing else uses them: `brew uninstall ninja libusb jpeg-turbo`
    (cmake and pkg-config are often used by other things: keep them unless you know).
 
 ## Trying it without adapters
 
 ```bash
-cd ~/playrx-source-0.9.2.80
+cd ~/playrx-source-0.9.4.0
 bash mac/build.sh --sim
 mkdir -p rec
 build/mac.noindex/gen_testsignal rec/sim_R1 --mhz 5658 --label R1
@@ -218,8 +218,8 @@ page). Those leave out kepyur. Download **`playrx-source-<version>.tar.gz`** fro
 ### `bad interpreter: Operation not permitted` / `Permission denied` on a `.sh` file
 macOS quarantined the downloaded files. The build script clears this for its own folder; if you see it anyway:
 ```bash
-xattr -dr com.apple.quarantine ~/playrx-source-0.9.2.80
-chmod +x ~/playrx-source-0.9.2.80/fw/*.sh ~/playrx-source-0.9.2.80/mac/*.sh
+xattr -dr com.apple.quarantine ~/playrx-source-0.9.4.0
+chmod +x ~/playrx-source-0.9.4.0/fw/*.sh ~/playrx-source-0.9.4.0/mac/*.sh
 ```
 
 ### `BUILD FAILED: compile`
