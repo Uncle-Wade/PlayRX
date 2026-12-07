@@ -199,17 +199,17 @@ private:
   std::vector<std::vector<float>> _dpool;
   std::atomic<uint64_t> _ddropped{0};
   double _dload = 0;
-  std::atomic<float> _dload_now{0};  // _dload, for the DSP thread
-  // Decoding falling behind (a slow or throttled PC, the video heavier than it can take): fewer fields drawn for a
-  // while (PictureOpts::rate, as the battery saver's), so the picture stays whole instead of samples being dropped.
-  // DSP thread.
-  int _auto_rate = 0;
-  int64_t _auto_changed_ms = 0, _auto_busy_ms = 0, _auto_q_since_ms = 0;
-  std::atomic<int> _auto_rate_now{0};
-  void auto_rate_tick(size_t queued, bool dropped);
+  // Pictures a second (Settings -> Picture): as many as the PC can decode (the default), or a fixed 60 / 30 / 15
+  // (PAL 50 / 25 / 12.5). As many as it can: while the decoding thread is behind, the fields that begin are left
+  // out (PictureOpts::rate 3: their samples still tracked), so a PC that can't draw every field shows as many as it
+  // can instead of tearing, and every field again the moment it keeps up. DSP thread.
+  bool _skipping = false;
+  int64_t _skip_seen_ms = INT64_MIN / 2;  // the last time a field was being left out (or blocks dropped)
+  std::atomic<int> _auto_rate_now{0};     // 1: fields left out in the last 5 s (the feed's "PC busy")
+  void auto_rate_tick(size_t queued, double bank_s, bool dropped);
 public:
-  // Settings -> Picture -> Keep up on a busy PC (on by default): whether auto_rate_tick may draw fewer fields
-  static void set_auto_fps(bool on);
+  // 0: as many as the PC can decode; 60, 30, 15: that many pictures a second (PAL 50, 25, 12.5), never fewer
+  static void set_fps(int fps);
 private:
 
   // DSP-thread state
