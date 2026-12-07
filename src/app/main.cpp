@@ -46,6 +46,7 @@ extern char **environ;
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -300,7 +301,8 @@ struct Settings {
   bool ts_on = false;
   std::string ts_host = "127.0.0.1";
   int ts_port = 19301, ts_fps = 30, ts_kbps = 2500;
-  int dvr_kbps = 16000;  // DVR: H.264 bitrate (dvr.h)
+  bool dvr_hevc = true;  // DVR (dvr.h): HEVC where the PC can (else H.264)
+  int dvr_quality = 85;  // DVR: constant quality, 1-100 (like a CRF; higher = better, bigger files)
   int vcam_mask = 0;  // virtual cameras other programs list: bit n = "<product> Pilot n" (none until switched on)
   bool ts_bars = false;  // the 4:3 picture with black bars in the 16:9 stream (off: filling it; Trackside's 4:3 views)
   std::string obs_pass;  // handed only to the app window (a bound function), never over HTTP
@@ -388,7 +390,7 @@ void log_sink(kp::LogLevel l, const char *line) {
 HWND g_engine = nullptr;  // message-only window: timers + calls from the HTTP threads
 constexpr UINT WM_APP_OPENED = WM_APP + 2;    // wParam = slot (0 = the scanner): its open() finished
 constexpr UINT WM_APP_ADAPTERS = WM_APP + 3;  // the adapter list was refreshed
-constexpr UINT WM_APP_CALL = WM_APP + 4;      // lParam = std::function<void()>*: run it on the engine thread
+constexpr UINT WM_APP_CALL = WM_APP + 4;      // run a call on the engine thread (engine_call)
 constexpr UINT_PTR kTimerStatus = 1;          // 250 ms: radio status, adapter assignment
 constexpr UINT_PTR kTimerTiming = 2;          // 50 ms: levels -> lap detectors
 #ifdef __linux__
@@ -651,7 +653,7 @@ void save_settings() {
   const Settings &s = g_settings;
   std::ostringstream f;
   f << "# AnalogRX settings\nbands=" << s.bands << "\nlan=" << s.lan << "\nguided=" << s.guided << "\nauto_gate=" << s.auto_gate << "\npasses=" << s.passes
-    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\ndvr_kbps=" << s.dvr_kbps << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
+    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\ndvr_hevc=" << s.dvr_hevc << "\ndvr_quality=" << s.dvr_quality << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
     << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_sources=" << s.obs_sources << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
     << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync << "\nrh_skip=" << s.rh_skip
@@ -754,8 +756,10 @@ void load_settings() {
       g_settings.ts_bars = v == "1";
     } else if (k == "ts_kbps") {
       g_settings.ts_kbps = std::clamp(std::atoi(v.c_str()), 300, 20000);
-    } else if (k == "dvr_kbps") {
-      g_settings.dvr_kbps = std::clamp(std::atoi(v.c_str()), 4000, 50000);
+    } else if (k == "dvr_hevc") {
+      g_settings.dvr_hevc = v == "1";
+    } else if (k == "dvr_quality") {
+      g_settings.dvr_quality = std::clamp(std::atoi(v.c_str()), 1, 100);
     } else if (k == "obs_url") {
       if (!v.empty()) g_settings.obs_url = v;
     } else if (k == "obs_pass") {
@@ -805,7 +809,7 @@ std::string settings_json() {
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
     << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << b(s.diversity) << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << b(s.auto_fps) << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on) << ",\"obs_sources\":" << b(s.obs_sources)
-    << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"dvr_kbps\":" << s.dvr_kbps << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
+    << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"dvr_hevc\":" << b(s.dvr_hevc) << ",\"dvr_quality\":" << s.dvr_quality << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
     << ",\"scene_race\":" << q(s.scene_race) << ",\"scene_results\":" << q(s.scene_results)
     << ",\"rh_on\":" << b(s.rh_on)
@@ -851,7 +855,8 @@ void apply_settings(const std::string &body) {
     kp::set_steady_lines(s.steady_lines);
     KP_LOGI("steady lines %s", s.steady_lines ? "on" : "off");
   }
-  if (jhas(body, "dvr_kbps")) s.dvr_kbps = std::clamp(static_cast<int>(jnum(body, "dvr_kbps")), 4000, 50000);
+  if (jhas(body, "dvr_hevc")) s.dvr_hevc = jbool(body, "dvr_hevc");
+  if (jhas(body, "dvr_quality")) s.dvr_quality = std::clamp(static_cast<int>(jnum(body, "dvr_quality")), 1, 100);
   if (jhas(body, "auto_fps")) {
     s.auto_fps = jbool(body, "auto_fps");
     kp::Radio::set_auto_fps(s.auto_fps);
@@ -2440,12 +2445,62 @@ std::string channels_json() {
 
 // ---------------------------------------------------------------- HTTP (server threads)
 // Run fn on the engine thread and wait for it (engine state is only touched there). false: engine busy/gone.
+#ifdef _WIN32
+// Windows: posted, not sent. SendMessageTimeout gives up after the timeout but the message can still be handled
+// later, running fn with the caller's stack (fn's captures, the reply being built) gone: a crash. Here the call is
+// either taken back before it starts or waited for until it ends, like EngineLoop::send on Linux / macOS.
+struct EngineJob {
+  const std::function<void()> *fn = nullptr;
+  std::mutex m;
+  std::condition_variable cv;
+  int state = 0;  // 0 queued, 1 running, 2 done, 3 abandoned (never to run)
+};
+void engine_run_job(LPARAM lp) {  // (on the engine thread: WM_APP_CALL)
+  std::unique_ptr<std::shared_ptr<EngineJob>> owner(reinterpret_cast<std::shared_ptr<EngineJob> *>(lp));
+  EngineJob &j = **owner;
+  {
+    std::lock_guard<std::mutex> l(j.m);
+    if (j.state == 3) return;
+    j.state = 1;
+  }
+  (*j.fn)();
+  {
+    std::lock_guard<std::mutex> l(j.m);
+    j.state = 2;
+  }
+  j.cv.notify_all();
+}
+bool engine_call(const std::function<void()> &fn) {
+  if (!g_engine) return false;
+  if (GetWindowThreadProcessId(g_engine, nullptr) == GetCurrentThreadId()) {  // already on the engine thread
+    fn();
+    return true;
+  }
+  auto job = std::make_shared<EngineJob>();
+  job->fn = &fn;
+  auto *msg = new std::shared_ptr<EngineJob>(job);
+  if (!PostMessageW(g_engine, WM_APP_CALL, 0, reinterpret_cast<LPARAM>(msg))) {
+    delete msg;
+    return false;
+  }
+  std::unique_lock<std::mutex> l(job->m);
+  if (!job->cv.wait_for(l, std::chrono::seconds(5), [&] { return job->state == 2; })) {
+    if (job->state == 0) {  // not started: it never will (the engine thread drops it)
+      job->state = 3;
+      return false;
+    }
+    job->cv.wait(l, [&] { return job->state == 2; });  // started: it must finish before our stack goes
+  }
+  return true;
+}
+#else
 bool engine_call(const std::function<void()> &fn) {
   if (!g_engine) return false;
   DWORD_PTR r = 0;
   return SendMessageTimeoutW(g_engine, WM_APP_CALL, 0, reinterpret_cast<LPARAM>(&fn), SMTO_BLOCK | SMTO_ABORTIFHUNG,
                              5000, &r) != 0;
 }
+#endif
 
 const char *content_type(const std::string &path) {
   const std::string ext = path.substr(path.find_last_of('.') + 1);
@@ -2676,7 +2731,9 @@ bool api(const std::string &method, const std::string &full, const std::string &
       if (jbool(body, "on")) {
         std::string err;
         const std::string ch = sl->ch().empty() ? num(sl->mhz, 0) + " MHz" : sl->ch();
-        if (!g_dvr.start(n, sl->name + " " + ch, g_settings.dvr_kbps, err)) {
+        arx::DvrOptions o;
+        o.hevc = g_settings.dvr_hevc, o.quality = g_settings.dvr_quality;
+        if (!g_dvr.start(n, sl->name + " " + ch, o, err)) {
           status = "500 Internal Server Error";
           out = "{\"error\":" + q(err) + "}";
           return;
@@ -2786,7 +2843,11 @@ bool api(const std::string &method, const std::string &full, const std::string &
 LRESULT CALLBACK engine_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   switch (msg) {
   case WM_APP_CALL:
+#ifdef _WIN32
+    engine_run_job(lp);
+#else
     (*reinterpret_cast<const std::function<void()> *>(lp))();
+#endif
     return 1;
   case WM_TIMER:
     if (wp == kTimerTiming) {

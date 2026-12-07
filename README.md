@@ -39,8 +39,9 @@ Built on [kepyur](https://github.com/gilankpam/kepyur), which does the radio and
   antennas of an adapter combined), tuning beside the channel. None of them adds delay.
 - The same UI works in any browser at `http://localhost:8090/`; turn on network access in Settings for tablets
   and other computers (on Linux it is always on).
-
-Play RX shows live video only: it does not record.
+- **DVR (Windows):** the ● button on a feed records it to an MP4 in Videos\Play RX DVR: the picture as shown, at
+  its full size (720 × 484, PAL 720 × 576) and 60 pictures a second, HEVC or H.264 at a constant quality, encoded
+  by the PC's own video encoder (Intel Quick Sync, NVIDIA, AMD) where it has one.
 
 | | Windows | macOS | Linux |
 |---|---|---|---|
@@ -49,6 +50,7 @@ Play RX shows live video only: it does not record.
 | FPV Trackside (RTMP) | ✓ | ✓ (new, little tested) | – |
 | Webcams for other programs | ✓ | – | – |
 | USB video receivers / capture cards as feeds | ✓ | – | – |
+| DVR (recording a feed) | ✓ | – | – |
 
 ## Hardware
 

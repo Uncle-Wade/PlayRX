@@ -8,6 +8,8 @@
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <d3d10.h>
+#include <d3d11.h>
 #include <objbase.h>
 #include <shlobj.h>
 
@@ -37,6 +39,15 @@ const GUID kContainerType = {0x150ff23f, 0x4abc, 0x478b, {0xac, 0x4f, 0xe1, 0x91
 const GUID kFmp4 = {0x9ba876f1, 0x419f, 0x4b77, {0xa1, 0xe0, 0x35, 0x95, 0x9d, 0x9d, 0x40, 0x04}};  // MFTranscodeContainerType_FMPEG4
 const GUID kMp4 = {0xdc6cd05d, 0xb9d0, 0x40ef, {0xbd, 0x35, 0xfa, 0x62, 0x2c, 0x1a, 0xb2, 0x8a}};  // MFTranscodeContainerType_MPEG4
 const GUID kRateMode = {STATIC_CODECAPI_AVEncCommonRateControlMode};
+const GUID kQuality = {STATIC_CODECAPI_AVEncCommonQuality};
+const GUID kGop = {STATIC_CODECAPI_AVEncMPVGOPSize};
+const GUID kEncoderCategory = {0xf79eac7d, 0xe545, 0x4387, {0xbd, 0xee, 0xd6, 0x47, 0xd7, 0xbd, 0xe4, 0x2a}};  // MFT_CATEGORY_VIDEO_ENCODER
+const GUID kFriendlyName = {0x314ffbae, 0x5b41, 0x4c95, {0x9c, 0x19, 0x4e, 0x7d, 0x58, 0x6f, 0xac, 0xe3}};  // MFT_FRIENDLY_NAME_Attribute
+const GUID kHardwareUrl = {0x2fb866ac, 0xb078, 0x4942, {0xab, 0x6c, 0x00, 0x3d, 0x05, 0xcd, 0xa6, 0x74}};  // MFT_ENUM_HARDWARE_URL_Attribute
+const GUID kHardwareVendor = {0x3aecb0cc, 0x035b, 0x4bcc, {0x81, 0x85, 0x2b, 0x8d, 0x55, 0x1e, 0xf3, 0xaf}};  // MFT_ENUM_HARDWARE_VENDOR_ID_Attribute
+const GUID kD3dManager = {0xec822da2, 0xe1e9, 0x4b29, {0xa0, 0xd8, 0x56, 0x3c, 0x71, 0x9f, 0x52, 0x69}};  // MF_SINK_WRITER_D3D_MANAGER
+const IID kIID_D3D10Multithread = {0x9b7e4e00, 0x342c, 0x4106, {0xa1, 0x9f, 0x4f, 0x27, 0x04, 0xf6, 0x89, 0xf0}};
+const IID kIID_SinkWriterEx = {0x588d72ab, 0x5bc1, 0x496a, {0x87, 0x14, 0xb7, 0x06, 0x17, 0x14, 0x1b, 0x25}};
 const IID kIID_ICodecAPI = {0x901db4c7, 0x31ce, 0x41a2, {0x85, 0xdc, 0x8f, 0xa0, 0xbf, 0x41, 0xb8, 0xda}};
 const GUID kVideos = {0x18989b1d, 0x99b5, 0x455b, {0x84, 0x1c, 0xab, 0x7c, 0x74, 0xe4, 0xdd, 0xfc}};  // FOLDERID_Videos
 
@@ -87,6 +98,53 @@ fs::path videos_dir() {
   }
   return d / L"Play RX DVR";
 }
+std::string narrow(const wchar_t *w) {
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+  if (n <= 1) return {};
+  std::string s(static_cast<size_t>(n - 1), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+  return s;
+}
+// which encoder the Sink Writer chose for the stream: its name, "(hardware)" if it's the graphics chip's
+std::string encoder_name(IMFSinkWriter *wr, DWORD stream) {
+  IMFSinkWriterEx *ex = nullptr;
+  if (FAILED(wr->QueryInterface(kIID_SinkWriterEx, reinterpret_cast<void **>(&ex))) || !ex) return "?";
+  std::string name = "?";
+  for (DWORD i = 0; i < 8; i++) {
+    GUID cat = GUID_NULL;
+    IMFTransform *t = nullptr;
+    if (FAILED(ex->GetTransformForStream(stream, i, &cat, &t))) break;
+    if (cat == kEncoderCategory && t) {
+      IMFAttributes *a = nullptr;
+      bool hw = false;
+      if (SUCCEEDED(t->GetAttributes(&a)) && a) {
+        WCHAR *w = nullptr;
+        UINT32 len = 0;
+        if (SUCCEEDED(a->GetAllocatedString(kFriendlyName, &w, &len)) && w) name = narrow(w);
+        if (w) CoTaskMemFree(w);
+        UINT32 n = 0;
+        hw = SUCCEEDED(a->GetStringLength(kHardwareUrl, &n));
+        WCHAR *ven = nullptr;  // "VEN_8086" and the like
+        if (name == "?" && SUCCEEDED(a->GetAllocatedString(kHardwareVendor, &ven, &n)) && ven) {
+          const std::string v = narrow(ven);
+          name = v.find("8086") != std::string::npos ? "Intel Quick Sync"
+                 : v.find("10DE") != std::string::npos ? "NVIDIA NVENC"
+                 : v.find("1002") != std::string::npos || v.find("1022") != std::string::npos ? "AMD VCN"
+                 : "the " + v + " hardware encoder";
+        }
+        if (ven) CoTaskMemFree(ven);
+        release(a);
+      }
+      if (name == "?") name = hw ? "a hardware encoder" : "Microsoft's software encoder";
+      else if (hw && name.find("hardware") == std::string::npos && name.find("Quick Sync") == std::string::npos &&
+               name.find("NVENC") == std::string::npos && name.find("VCN") == std::string::npos)
+        name += " (hardware)";
+    }
+    release(t);
+  }
+  release(ex);
+  return name;
+}
 }  // namespace
 
 struct Dvr::Pic {
@@ -106,11 +164,12 @@ struct Dvr::Rec {
   std::deque<std::unique_ptr<Pic>> queue, spare;
   bool stop = false, opened = false;
   std::thread t;
+  std::atomic<bool> alive{false};  // the thread still at work (a stopped recording's file still being finished)
   // the recording (set by start, under m)
   std::string name;
-  int kbps = 16000;
+  DvrOptions opt;
   // status (under m)
-  std::string state = "off", file, error;
+  std::string state = "off", file, error, encoder, how;
   double secs = 0;
   uint64_t bytes = 0, frames = 0;
   std::atomic<uint64_t> skipped{0};  // pictures the recorder never got to (also counted without the lock)
@@ -131,24 +190,29 @@ std::string Dvr::folder() { return u8(videos_dir()); }
 
 bool Dvr::recording(int slot) const { return slot >= 1 && slot <= kSlots && _on[slot].load(std::memory_order_relaxed); }
 
-bool Dvr::start(int slot, const std::string &name, int kbps, std::string &err) {
+bool Dvr::start(int slot, const std::string &name, const DvrOptions &opt, std::string &err) {
   if (slot < 1 || slot > kSlots) return err = "no such slot", false;
   std::lock_guard<std::mutex> g(_m);
   if (_on[slot]) return true;
   Rec &r = *_rec[slot];
-  if (r.t.joinable()) r.t.join();  // (one that ended by itself: an error)
+  if (r.alive) return err = "the last recording is still being saved: try again in a moment", false;
+  if (r.t.joinable()) r.t.join();  // (done: nothing to wait for)
   {
     std::lock_guard<std::mutex> l(r.m);
     r.name = name;
-    r.kbps = std::clamp(kbps, 2000, 50000);
+    r.opt = opt;
     r.stop = false, r.opened = false;
     while (!r.queue.empty()) r.spare.push_back(std::move(r.queue.front())), r.queue.pop_front();
-    r.state = "waiting", r.error.clear(), r.file.clear();
+    r.state = "waiting", r.error.clear(), r.file.clear(), r.encoder.clear(), r.how.clear();
     r.secs = 0, r.bytes = 0, r.frames = 0;
     r.skipped = 0;
   }
   _on[slot] = true;
-  r.t = std::thread([this, &r] { run(r); });
+  r.alive = true;
+  r.t = std::thread([this, &r] {
+    run(r);
+    r.alive = false;
+  });
   return true;
 }
 
@@ -161,12 +225,14 @@ void Dvr::stop(int slot) {
     std::lock_guard<std::mutex> l(r.m);
     r.stop = true;
   }
-  r.cv.notify_all();
-  if (r.t.joinable()) r.t.join();
+  r.cv.notify_all();  // (not waited for: the recorder writes what's queued and finishes the file on its own thread)
 }
 
 void Dvr::stop_all() {
   for (int i = 1; i <= kSlots; i++) stop(i);
+  std::lock_guard<std::mutex> g(_m);
+  for (int i = 1; i <= kSlots; i++)
+    if (_rec[i]->t.joinable()) _rec[i]->t.join();
 }
 
 void Dvr::frame(int slot, const uint8_t *bgrx, int w, int h, bool wide) {
@@ -202,7 +268,8 @@ std::string Dvr::status_json() {
     std::snprintf(b, sizeof b, "{\"slot\":%d,\"on\":%s,\"secs\":%.1f,\"mb\":%.1f,\"frames\":%llu,\"skipped\":%llu,", i,
                   _on[i] ? "true" : "false", r.secs, r.bytes / 1e6, static_cast<unsigned long long>(r.frames),
                   static_cast<unsigned long long>(r.skipped.load()));
-    s << (i > 1 ? "," : "") << b << "\"state\":" << jq(r.state) << ",\"file\":" << jq(r.file) << ",\"error\":" << jq(r.error) << "}";
+    s << (i > 1 ? "," : "") << b << "\"state\":" << jq(r.state) << ",\"file\":" << jq(r.file) << ",\"error\":" << jq(r.error)
+      << ",\"encoder\":" << jq(r.encoder) << ",\"how\":" << jq(r.how) << "}";
   }
   s << "]}";
   return s.str();
@@ -215,15 +282,16 @@ void Dvr::run(Rec &r) {
   const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
   const bool mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
   auto set = [&](const char *st, const std::string &err = {}) {
+    if (!err.empty()) KP_LOGW("dvr: pilot %d: %s", r.slot, err.c_str());
     std::lock_guard<std::mutex> l(r.m);
     r.state = st;
     if (!err.empty()) r.error = err;
   };
   std::string name;
-  int kbps;
+  DvrOptions opt;
   {
     std::lock_guard<std::mutex> l(r.m);
-    name = r.name, kbps = r.kbps;
+    name = r.name, opt = r.opt;
   }
   // below the decoding, radio and USB threads: when the PC is short of time it's the recording that waits (its
   // queue takes up the slack), never the live picture. Not tied to any core: Windows puts it wherever there's room.
@@ -247,10 +315,27 @@ void Dvr::run(Rec &r) {
     return true;
   };
 
+  // the graphics chip, shared with the encoder (hardware encoders work best with it; the colour conversion, BGRX
+  // to the encoder's YUV, can be done there too)
+  ID3D11Device *dev = nullptr;
+  IMFDXGIDeviceManager *dxgi = nullptr;
+  if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, nullptr))) {
+    ID3D10Multithread *mt = nullptr;  // the device used from the encoder's threads too
+    if (SUCCEEDED(dev->QueryInterface(kIID_D3D10Multithread, reinterpret_cast<void **>(&mt))) && mt) {
+      mt->SetMultithreadProtected(TRUE);
+      release(mt);
+    }
+    UINT token = 0;
+    if (FAILED(MFCreateDXGIDeviceManager(&token, &dxgi)) || FAILED(dxgi->ResetDevice(dev, token))) release(dxgi);
+  }
+
   IMFSinkWriter *wr = nullptr;
   DWORD stream = 0;
-  bool nv12 = false, vbr = false;
-  int fw = 0, fh = 0;  // the file's picture size (even)
+  bool nv12 = false;
+  std::string encoder, mode;
+  int sw = 0, sh = 0;  // the pictures' size (even)
+  int fw = 0, fh = 0, top = 0;  // the file's picture size, and the rows left off its top (HEVC: lines a multiple of 8)
   bool fwide = false;
   fs::path path;
   clk::time_point t0;
@@ -291,7 +376,7 @@ void Dvr::run(Rec &r) {
   };
 
   auto open = [&](int w, int h, bool wide) -> bool {
-    fw = w & ~1, fh = h & ~1, fwide = wide;
+    sw = fw = w & ~1, sh = fh = h & ~1, fwide = wide, top = 0;
     const bool pal = fh >= 540;
     const UINT32 rn = pal ? 50 : 60000, rd = pal ? 1 : 1001;
     dur = static_cast<int64_t>(std::llround(1e7 * rd / rn));
@@ -304,15 +389,16 @@ void Dvr::run(Rec &r) {
     path = dir / widen(fn + ".mp4");
     // container: fragmented MP4 (playable up to the last fragment if the recording never gets finished), or plain MP4
     const GUID *container = &kFmp4;
-    auto make_writer = [&]() -> HRESULT {
+    auto make_writer = [&](bool plain = false) -> HRESULT {
       HRESULT e = E_FAIL;
-      for (const GUID *ct : {container, &kMp4}) {
+      for (const GUID *ct : {plain ? &kMp4 : &kFmp4, &kMp4}) {
         IMFAttributes *a = nullptr;
-        e = MFCreateAttributes(&a, 3);
+        e = MFCreateAttributes(&a, 4);
         if (SUCCEEDED(e)) {
           a->SetUINT32(kHwTransforms, TRUE);
           a->SetUINT32(kNoThrottling, TRUE);
           a->SetGUID(kContainerType, *ct);
+          if (dxgi) a->SetUnknown(kD3dManager, dxgi);
           e = MFCreateSinkWriterFromURL(path.wstring().c_str(), nullptr, a, &wr);
         }
         release(a);
@@ -327,7 +413,7 @@ void Dvr::run(Rec &r) {
     HRESULT hr = make_writer();
     if (FAILED(hr)) return set("error", hr_text(("creating " + u8(path)).c_str(), hr)), false;
     // the pixel shape that shows these pixels 4:3 (16:9)
-    UINT32 parn = static_cast<UINT32>((wide ? 16 : 4) * fh), pard = static_cast<UINT32>((wide ? 9 : 3) * fw);
+    UINT32 parn = static_cast<UINT32>((wide ? 16 : 4) * sh), pard = static_cast<UINT32>((wide ? 9 : 3) * fw);
     const UINT32 g = std::gcd(parn, pard);
     parn /= g, pard /= g;
     auto video_type = [&](const GUID &sub, IMFMediaType *&t) -> HRESULT {
@@ -340,62 +426,128 @@ void Dvr::run(Rec &r) {
       if (SUCCEEDED(e)) e = t->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
       return e;
     };
+    // the encoder: HEVC (H.265) first if chosen, else / then H.264, each at its best profile. With hardware transforms
+    // on, Media Foundation picks the PC's own video encoder where there is one (Intel Quick Sync, NVIDIA NVENC, AMD
+    // VCN: they come with the graphics driver) and Microsoft's software one otherwise (H.264 only)
+    struct Try {
+      const GUID *sub;
+      int profile;
+      const char *codec;
+      bool plain = false;  // plain MP4 (where the fragmented MP4 writer won't take it)
+    };
+    std::vector<Try> tries;
+    if (opt.hevc) {
+      tries.push_back({&MFVideoFormat_HEVC, static_cast<int>(eAVEncH265VProfile_Main_420_8), "HEVC"});
+      tries.push_back({&MFVideoFormat_HEVC, static_cast<int>(eAVEncH265VProfile_Main_420_8), "HEVC", true});
+    }
+    for (int pr : {static_cast<int>(eAVEncH264VProfile_High), static_cast<int>(eAVEncH264VProfile_Main), 0})
+      tries.push_back({&MFVideoFormat_H264, pr, "H.264"});
+    // what the encoder is told, besides: constant quality (like a CRF: the quality stays, the size follows the
+    // picture), a key picture every 2 s (seeking, cutting); a bitrate for encoders that only do bitrates
+    const int q = std::clamp(opt.quality, 1, 100);
+    const UINT32 gop = pal ? 100 : 120;
     bool ok = false;
-    vbr = false;
-    for (int profile : {static_cast<int>(eAVEncH264VProfile_High), static_cast<int>(eAVEncH264VProfile_Main), 0}) {
+    const Try *got = nullptr;
+    for (const Try &t : tries) {
+      const bool hevc = t.sub == &MFVideoFormat_HEVC;
+      // HEVC encoders take whole 8 x 8 blocks: NTSC's 484 lines become 480, 2 off the top and 2 off the bottom
+      // (the half lines at each end of a field); PAL's 576 stays
+      fh = hevc ? sh & ~7 : sh;
+      top = (sh - fh) / 2;
+      const UINT32 kbps = static_cast<UINT32>(std::clamp(q * (hevc ? 200 : 320), 3000, 40000));  // (bitrate-only encoders)
       IMFMediaType *out = nullptr;
-      hr = video_type(MFVideoFormat_H264, out);
-      if (SUCCEEDED(hr)) hr = out->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(kbps) * 1000);
-      if (SUCCEEDED(hr) && profile) hr = out->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
+      hr = video_type(*t.sub, out);
+      if (SUCCEEDED(hr)) hr = out->SetUINT32(MF_MT_AVG_BITRATE, kbps * 1000);
+      if (SUCCEEDED(hr) && t.profile) hr = out->SetUINT32(MF_MT_MPEG2_PROFILE, static_cast<UINT32>(t.profile));
+      const char *step = "AddStream";
       if (SUCCEEDED(hr)) hr = wr->AddStream(out, &stream);
       release(out);
-      if (FAILED(hr)) break;
-      // the input: BGRX as it is (the Sink Writer converts to the encoder's YUV), or NV12 converted here
-      for (const GUID *sub : {&MFVideoFormat_RGB32, &MFVideoFormat_NV12}) {
-        IMFMediaType *in = nullptr;
-        hr = video_type(*sub, in);
-        if (SUCCEEDED(hr) && sub == &MFVideoFormat_RGB32) hr = in->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(fw * 4));
-        if (SUCCEEDED(hr)) hr = wr->SetInputMediaType(stream, in, nullptr);
-        release(in);
-        if (SUCCEEDED(hr)) {
-          nv12 = sub == &MFVideoFormat_NV12;
-          ok = true;
-          break;
+      if (SUCCEEDED(hr)) {
+        IMFAttributes *enc = nullptr;  // the encoder's settings, handed over as it is set up
+        if (SUCCEEDED(MFCreateAttributes(&enc, 3))) {
+          enc->SetUINT32(kRateMode, eAVEncCommonRateControlMode_Quality);
+          enc->SetUINT32(kQuality, static_cast<UINT32>(q));
+          enc->SetUINT32(kGop, gop);
         }
+        // the input: BGRX as it is (the Sink Writer converts to the encoder's YUV, on the graphics chip where it
+        // can), or NV12 converted here
+        for (const GUID *sub : {&MFVideoFormat_RGB32, &MFVideoFormat_NV12}) {
+          for (IMFAttributes *params : {enc, static_cast<IMFAttributes *>(nullptr)}) {  // (settings refused: without)
+            IMFMediaType *in = nullptr;
+            hr = video_type(*sub, in);
+            if (SUCCEEDED(hr) && sub == &MFVideoFormat_RGB32) hr = in->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(fw * 4));
+            if (SUCCEEDED(hr)) hr = wr->SetInputMediaType(stream, in, params);
+            release(in);
+            if (SUCCEEDED(hr)) {
+              nv12 = sub == &MFVideoFormat_NV12;
+              ok = true;
+              break;
+            }
+          }
+          if (ok) break;
+        }
+        release(enc);
+        if (!ok) step = "SetInputMediaType";
       }
-      if (ok) break;
-      // this profile is not to be had: a new writer for the next (AddStream can't be taken back)
+      if (ok) {
+        // the encoder in use, and whether it took constant quality (if not: told again here, else a variable bitrate)
+        encoder = encoder_name(wr, stream);
+        ICodecAPI *api = nullptr;
+        mode = "bitrate";
+        if (SUCCEEDED(wr->GetServiceForStream(stream, GUID_NULL, kIID_ICodecAPI, reinterpret_cast<void **>(&api))) && api) {
+          VARIANT v;
+          VariantInit(&v);
+          const bool quality = SUCCEEDED(api->GetValue(&kRateMode, &v)) && v.vt == VT_UI4 && v.ulVal == eAVEncCommonRateControlMode_Quality;
+          VariantClear(&v);
+          auto put_u4 = [&](const GUID &k, ULONG x) {
+            VARIANT u;
+            VariantInit(&u);
+            u.vt = VT_UI4, u.ulVal = x;
+            return SUCCEEDED(api->SetValue(&k, &u));
+          };
+          if (quality || (put_u4(kRateMode, eAVEncCommonRateControlMode_Quality) && put_u4(kQuality, static_cast<ULONG>(q)))) {
+            mode = "quality";
+          } else if (put_u4(kRateMode, eAVEncCommonRateControlMode_UnconstrainedVBR)) {
+            mode = "average bitrate";
+          }
+          put_u4(kGop, gop);
+          release(api);
+        }
+        hr = wr->BeginWriting();
+        if (FAILED(hr)) ok = false, step = "BeginWriting";
+      }
+      if (ok) {
+        got = &t;
+        break;
+      }
+      // not to be had (no such encoder, or not this profile): a new writer for the next (AddStream can't be undone)
+      KP_LOGI("dvr: pilot %d: no %s %dx%d at profile %d (%s: 0x%08lx): trying the next", r.slot, t.codec, fw, fh, t.profile, step,
+              static_cast<unsigned long>(hr));
       release(wr);
-      if (FAILED(make_writer())) break;
-    }
-    if (ok) {
-      // variable bitrate where the encoder has it: the kbit/s is the average, a plain picture costs less, a noisy one
-      // more (the default, constant bitrate, pads simple pictures out to the full rate)
-      ICodecAPI *api = nullptr;
-      if (SUCCEEDED(wr->GetServiceForStream(stream, GUID_NULL, kIID_ICodecAPI, reinterpret_cast<void **>(&api))) && api) {
-        VARIANT v;
-        VariantInit(&v);
-        v.vt = VT_UI4, v.ulVal = eAVEncCommonRateControlMode_UnconstrainedVBR;
-        vbr = SUCCEEDED(api->SetValue(&kRateMode, &v));
-        release(api);
-      }
-      hr = wr->BeginWriting();
+      const size_t next = static_cast<size_t>(&t - tries.data()) + 1;
+      if (next < tries.size() && FAILED(make_writer(tries[next].plain))) break;
     }
     if (!ok || FAILED(hr)) {
       release(wr);
       std::error_code e2;
       fs::remove(path, e2);
-      return set("error", hr_text("setting up the H.264 encoder", hr)), false;
+      return set("error", hr_text("setting up a video encoder", hr)), false;
     }
     t0 = pat, last_n = -1;
+    char how[96];
+    if (mode == "quality") std::snprintf(how, sizeof how, "%s, constant quality %d", got->codec, q);
+    else std::snprintf(how, sizeof how, "%s, %s %d kbit/s", got->codec, mode.c_str(), std::clamp(q * (got->sub == &MFVideoFormat_HEVC ? 200 : 320), 3000, 40000));
     {
       std::lock_guard<std::mutex> l(r.m);
       r.file = u8(path);
       r.state = "recording";
+      r.encoder = encoder;
+      r.how = how;
       r.opened = true;
     }
-    KP_LOGI("dvr: pilot %d recording %dx%d %s %s at %d kbit/s %s%s%s to %s", r.slot, fw, fh, pal ? "50" : "59.94",
-            wide ? "16:9" : "4:3", kbps, vbr ? "average" : "constant", nv12 ? ", NV12 in" : "", container == &kFmp4 ? ", fragmented" : "", u8(path).c_str());
+    KP_LOGI("dvr: pilot %d recording %dx%d %s %s, %s, with %s%s%s to %s", r.slot, fw, fh, pal ? "50" : "59.94",
+            wide ? "16:9" : "4:3", how, encoder.c_str(), nv12 ? ", NV12 in" : "", container == &kFmp4 ? ", fragmented" : "",
+            u8(path).c_str());
     return true;
   };
 
@@ -423,7 +575,7 @@ void Dvr::run(Rec &r) {
   clk::duration work{};
   uint64_t work_n = 0, log_sk = 0;
   while (take()) {
-    if (wr && ((pw & ~1) != fw || (ph & ~1) != fh || pwide != fwide)) finish();  // a new size or shape: a new file
+    if (wr && ((pw & ~1) != sw || (ph & ~1) != sh || pwide != fwide)) finish();  // a new size or shape: a new file
     if (!wr && !open(pw, ph, pwide)) break;
     // its place on the picture grid: its arrival, but never on or before the last one's
     int64_t n = std::llround(std::chrono::duration<double>(pat - t0).count() * 1e7 / dur);
@@ -438,13 +590,14 @@ void Dvr::run(Rec &r) {
       BYTE *p = nullptr;
       hr = buf->Lock(&p, nullptr, nullptr);
       if (SUCCEEDED(hr)) {
+        const uint8_t *src = pic.data() + static_cast<size_t>(top) * pw * 4;
         if (nv12) {
-          to_nv12(pic.data(), pw);
+          to_nv12(src, pw);
           std::memcpy(p, conv.data(), len);
         } else if (fw == pw) {
-          std::memcpy(p, pic.data(), len);
+          std::memcpy(p, src, len);
         } else {
-          for (int row = 0; row < fh; row++) std::memcpy(p + static_cast<size_t>(row) * fw * 4, pic.data() + static_cast<size_t>(row) * pw * 4, static_cast<size_t>(fw) * 4);
+          for (int row = 0; row < fh; row++) std::memcpy(p + static_cast<size_t>(row) * fw * 4, src + static_cast<size_t>(row) * pw * 4, static_cast<size_t>(fw) * 4);
         }
         buf->Unlock();
         buf->SetCurrentLength(len);
@@ -489,12 +642,18 @@ void Dvr::run(Rec &r) {
       }
     }
   }
+  {
+    std::lock_guard<std::mutex> l(r.m);
+    if (r.state != "error") r.state = "saving";
+  }
   finish();
   {
     std::lock_guard<std::mutex> l(r.m);
     if (r.state != "error") r.state = "off";
   }
   _on[r.slot] = false;  // (ended by itself on an error: shown as not recording)
+  release(dxgi);
+  release(dev);
   if (mf) MFShutdown();
   if (com) CoUninitialize();
 }

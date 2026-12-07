@@ -336,9 +336,9 @@ views.live = (el, arg) => {
           const on = !S.state?.dvr?.slots?.[s.slot - 1]?.on;
           try {
             await post('/api/dvr', {slot: s.slot, on});
-            toast(on ? `Recording feed ${s.slot} to Videos\\Play RX DVR` : `Recording of feed ${s.slot} saved in Videos\\Play RX DVR`);
+            toast(on ? `Recording feed ${s.slot} to Videos\\Play RX DVR` : `Recording of feed ${s.slot} stopped: saving it in Videos\\Play RX DVR`);
             await pollState();
-          } catch { toast('Could not start recording'); }
+          } catch (e) { toast(e.body?.error ? `Could not start recording: ${e.body.error}` : 'Could not start recording'); }
         };
         t.querySelector('.tile-fs').onclick = () => {
           if (document.body.classList.contains('immersive') && focus === s.slot) { immersive(false); layout(); return; }
@@ -370,7 +370,8 @@ views.live = (el, arg) => {
       recBtn.title = rec.on ? 'Stop recording' : 'Record this feed (DVR)';
       const mmss = x => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
       const recPill = rec.on ? ` <span class="pill pill-bad pill-live" title="${esc(rec.file || '')}">REC ${mmss(rec.secs || 0)} · ${Math.round(rec.mb || 0)} MB</span>`
-        : rec.state === 'error' ? ` <span class="pill pill-bad" title="${esc(rec.error || '')}">DVR error</span>` : '';
+        : rec.state === 'error' ? ` <span class="pill pill-bad" title="${esc(rec.error || '')}">DVR error</span>`
+        : rec.state === 'saving' ? ` <span class="pill" title="${esc(rec.file || '')}">Saving recording…</span>` : '';
       const foot = s.state === 'locked' ? `<span class="pill pill-good">${s.fps} fps</span>${busy}${llPill}${recPill}` : recPill ? recPill.trim() : weak ? '<span class="pill pill-warn" title="The receiver is not locked onto this picture: move closer, or check the channel">Weak signal</span>' : '';
       const fe = t.querySelector('.tile-foot');
       if (fe.innerHTML !== foot) fe.innerHTML = foot;
@@ -818,11 +819,18 @@ views.settings = (el, arg) => {
       <div class="setting"><div><div class="setting-t">Recording</div>
         <div class="setting-d">The <b>●</b> button on a feed on the Live page records it to an MP4 file: the picture exactly as you see it,
         all 60 pictures a second, at its full size (720 × 484, PAL 720 × 576: every line and the whole width the receiver draws).
-        It's encoded on the PC's video hardware where it has some, on a thread of its own, so the live picture keeps its 60.
-        Files go to <span class="mono" id="dvr-dir"></span>, and stay playable if the PC dies mid-recording.</div></div></div>
+        It's encoded by the PC's own video encoder (Intel Quick Sync, NVIDIA, AMD) where it has one, on a thread of its own, so the
+        live picture keeps its 60. Files go to <span class="mono" id="dvr-dir"></span>.
+        <span id="dvr-enc"></span></div></div></div>
+      <div class="setting"><div><div class="setting-t">Format</div>
+        <div class="setting-d">HEVC files are about a third smaller for the same picture; H.264 plays on anything
+        (HEVC needs a recent player, or Microsoft's HEVC extension in Windows' own app). HEVC falls back to H.264 on a PC with no encoder for it.
+        Only H.264 files stay playable if the PC dies mid-recording (Windows can't write HEVC that way).</div></div>
+        <select class="select" data-s="dvr_hevc" data-t="bool"><option value="true">HEVC (H.265)</option><option value="false">H.264</option></select></div>
       <div class="setting"><div><div class="setting-t">Quality</div>
-        <div class="setting-d">Bits per second the recording gets. High is plenty for analog video; about 120 MB a minute.</div></div>
-        <select class="select" data-s="dvr_kbps"><option value="8000">Standard (8 Mbit/s)</option><option value="16000">High (16 Mbit/s)</option><option value="30000">Max (30 Mbit/s)</option></select></div>
+        <div class="setting-d">Constant quality, like a CRF: the picture stays this good and the file is as big as it needs to be
+        (a noisy picture takes more than a clean one). Very high keeps the noise and fine detail for working on later.</div></div>
+        <select class="select" data-s="dvr_quality"><option value="60">Good (smaller files)</option><option value="75">High</option><option value="85">Very high</option><option value="100">Highest</option></select></div>
     </div></div>
     <div class="card" data-sec="obs" id="ts-card"><div class="card-h"><h3>FPV Trackside</h3><div class="spacer"></div><span class="pill" id="ts-pill"></span></div>
       <div class="card-b" style="padding-top:0;padding-bottom:0">
@@ -911,6 +919,9 @@ views.settings = (el, arg) => {
   lan.onchange = async () => { S.settings = await post('/api/settings', {lan: lan.checked}); show(); toast('Restart the app to apply'); };
   const dvrDir = $('#dvr-dir', el);
   if (dvrDir) dvrDir.textContent = S.state?.dvr?.folder || 'Videos\\Play RX DVR';
+  const lastRec = (S.state?.dvr?.slots || []).find(r => r.encoder);
+  const dvrEnc = $('#dvr-enc', el);
+  if (dvrEnc && lastRec) dvrEnc.textContent = `Last recording: ${lastRec.how}, encoded by ${lastRec.encoder}.`;
   $('#dvr-open', el)?.addEventListener('click', () => post('/api/dvr/open', {}).catch(() => toast('Could not open the folder')));
   // ---- FPV Trackside card: each pilot's stream and how it is doing
   const tsShow = () => {
