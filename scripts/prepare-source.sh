@@ -71,13 +71,16 @@ fi
 [ -f "$K/native/CMakeLists.txt" ] ||
   die "third_party/kepyur is missing: use the playrx-source-<version>.tar.gz from Releases, or git clone this repository"
 
-# Play RX's wifi-sdr patches newer than that release package (wifi-sdr-0004 on): put on once, by a mark each leaves
+# Play RX's wifi-sdr patches newer than that release package (wifi-sdr-0004 on), each put on unless it is in already
+# (it comes off cleanly: patch -R --dry-run)
 wsdr_newer() {
-  if ! grep -qs "void reprogram()" "$K/third_party/wifi-sdr/src/receiver.h"; then
-    echo "   patches/wifi-sdr-0004-reprogram.patch"
-    (cd "$K/third_party/wifi-sdr" && patch -p1 --forward --no-backup-if-mismatch < "../../../../patches/wifi-sdr-0004-reprogram.patch") ||
-      die "patches/wifi-sdr-0004-reprogram.patch does not apply"
-  fi
+  local p
+  for p in patches/wifi-sdr-000[4-9]*.patch patches/wifi-sdr-00[1-9]*.patch; do
+    [ -f "$p" ] || continue
+    if (cd "$K/third_party/wifi-sdr" && patch -p1 -R --dry-run -s -f < "../../../../$p" >/dev/null 2>&1); then continue; fi
+    echo "   $p"
+    (cd "$K/third_party/wifi-sdr" && patch -p1 --forward --no-backup-if-mismatch < "../../../../$p") || die "$p does not apply"
+  done
 }
 if grep -qs "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h" && [ -f "$K/third_party/libusb/configure.ac" ]; then
   echo "   wifi-sdr, devourer, libusb: in place"

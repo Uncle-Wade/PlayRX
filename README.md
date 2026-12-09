@@ -24,6 +24,8 @@ This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's di
 - **A receiver that goes deaf is caught in ~0.25 s:** the 8812BU's receive path can stop mid-flight (black, no
   noise, through stream restarts, for tens of seconds). Play RX sees the flat input within 40 ms and sets the
   radio up again (the channel retuned so its synthesizer re-latches), or reopens the adapter if that isn't enough.
+- **20 MS/s through the adapter's 20 MHz filter** (fpvDROID [#60](https://github.com/Auburn/fpvDROID/pull/60)):
+  nothing from 10 to 20 MHz away folds into the stream any more, about 2 dB less noise at the default rate.
 - **The low latency window has the feed to itself:** the main window stops drawing that feed meanwhile (no CPU spent
   on the same picture twice).
 - **A log file:** `%APPDATA%\Play RX\log.txt` (the last run's in `log.prev.txt`), every line timed, with both

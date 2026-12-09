@@ -59,18 +59,17 @@ else
   grep -q "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h"
   echo "taken from $TGZ"
 fi
-# Play RX's wifi-sdr patches newer than that release package (0004 on), put on once (each leaves a mark). The
-# package was made on Windows: its text files have Windows line ends (CR LF), so the patch is given them too.
+# Play RX's wifi-sdr patches newer than that release package (wifi-sdr-0004 on), each put on unless it is in already
+# (it comes off cleanly: patch -R --dry-run). The package was made on Windows: its text files may have Windows line
+# ends (CR LF), so a patch is given them too where receiver.h has them.
 W="$K/third_party/wifi-sdr"
-if ! grep -qs "void reprogram()" "$W/src/receiver.h"; then
-  echo "  patches/wifi-sdr-0004-reprogram.patch"
-  if grep -q $'\r' "$W/src/receiver.h"; then
-    sed 's/$/\r/' patches/wifi-sdr-0004-reprogram.patch | (cd "$W" && patch -p1 --binary --forward --no-backup-if-mismatch)
-  else
-    (cd "$W" && patch -p1 --forward --no-backup-if-mismatch < "$ROOT/patches/wifi-sdr-0004-reprogram.patch")
-  fi
-fi
-grep -q "void reprogram()" "$W/src/receiver.h"
+for p in patches/wifi-sdr-000[4-9]*.patch patches/wifi-sdr-00[1-9]*.patch; do
+  [ -f "$p" ] || continue
+  if grep -q $'\r' "$W/src/receiver.h"; then crlf() { sed 's/$/\r/' "$1"; }; opt=--binary; else crlf() { cat "$1"; }; opt=; fi
+  if crlf "$p" | (cd "$W" && patch -p1 $opt -R --dry-run -s -f >/dev/null 2>&1); then continue; fi
+  echo "  $p"
+  crlf "$p" | (cd "$W" && patch -p1 $opt --forward --no-backup-if-mismatch)
+done
 
 step "4/6 libusb with WinUSB RAW_IO (for 40 MS/s)"
 OUT=/opt/arx-libusb

@@ -1,0 +1,19 @@
+diff -ru a/src/receiver.cpp b/src/receiver.cpp
+--- a/src/receiver.cpp
++++ b/src/receiver.cpp
+@@ -304,9 +304,12 @@
+       c.skip_late = std::atoi(e) != 0;
+     c.la.igi = cur.agc ? -1 : igi_for(cur.gain_db, _caps.cu);
+     c.la.no_cca = !cur.agc;
+-    // 0 leaves devourer's DFIR (8822B: BW20 set; 8822C: per width). The wide sets only where the rate carries
+-    // them: a 40 MHz channel at 20 MS/s keeps the BW20 set (+-10 MHz) so nothing aliases into the band.
+-    c.la.dfir = !_caps.cu && width >= 40 && fs >= width * 1e6 ? width : 0;
++    // Play RX (wifi-sdr-0005, after fpvDROID #60): the 8812BU's RX DFIR is written at every rate: the channel's own
++    // set where the rate carries the whole width, the BW20 set (+-10 MHz) below it. Left to devourer (0) it follows
++    // the channel's width, and a 20 MS/s stream runs on a 40 MHz channel: the tap was every other sample of the
++    // 40 MHz band, with what lies 10 to 20 MHz from the centre folded into the stream (~2 dB of noise: on air,
++    // fpvDROID's patches/rate-20-filter.md). 8822C: devourer's, per width, as before.
++    c.la.dfir = _caps.cu ? 0 : width >= 40 && fs >= width * 1e6 ? width : 20;
+     if (!_caps.cu)
+       c.la.dma_type = kDmaBothPaths8822b;
+     c.gapped = cur.rate_sel < _caps.min_rate_sel;

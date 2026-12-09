@@ -752,9 +752,11 @@ views.settings = (el, arg) => {
     </div></div>
     <div class="card" data-sec="receivers"><div class="card-h"><h3>Receivers</h3></div><div class="card-b" style="padding-top:0;padding-bottom:0">
       <div class="setting"><div><div class="setting-t">Sample rate</div>
-        <div class="setting-d"><b>20 MS/s</b> (recommended): streams without dropouts on Windows; captures ~18 MHz around the channel.
-        <b>40 MS/s</b>: ~35 MHz, more margin for off-frequency VTXs, but needs a USB port that never pauses more than ~0.2 ms;
-        on many Windows PCs it drops out about once a second. Applies to every receiver straight away.</div></div>
+        <div class="setting-d"><b>20 MS/s</b> (recommended): streams without dropouts on Windows; captures ~18 MHz around the channel,
+        through the adapter's 20 MHz filter (nothing from outside folds in). <b>40 MS/s</b>: ~35 MHz, more margin for
+        off-frequency VTXs, and a little more range on the weakest signal (the adapter's own noise at its tuning point is
+        kept further from the picture), but needs a USB port that never pauses more than ~0.2 ms; on many Windows PCs it drops out
+        about once a second. Applies to every receiver straight away.</div></div>
         <select class="select" data-s="msps"><option value="20">20 MS/s</option><option value="40">40 MS/s</option></select></div>
       <div class="setting"><div><div class="setting-t">Diversity</div>
         <div class="setting-d">Video from both of each adapter's antennas, like diversity goggles. Fit two video antennas to every
@@ -764,10 +766,13 @@ views.settings = (el, arg) => {
         straight away.</div></div>
         <select class="select" data-s="diversity"><option value="1">Combine</option><option value="2">Best</option><option value="0">Off</option></select></div>
       <div class="setting"><div><div class="setting-t">Tune beside the channel</div>
-        <div class="setting-d">Each adapter tunes about 4 MHz to one side of its pilot's channel. Its chip filters out whatever
-        sits at the very centre of its tuning, and on the channel itself that is the picture's black level: the result is
-        stripes at the left edge and faint ghost outlines. On (recommended) keeps the picture clear of it. Retunes every
-        receiver straight away.</div></div>
+        <div class="setting-d">Each adapter tunes to one side of its pilot's channel (3 to 5 MHz at 20 MS/s, 5 to 7 at 40). Its chip
+        filters out whatever sits at the very centre of its tuning, and on the channel itself that is the picture's black
+        level: the result is stripes at the left edge and faint ghost outlines; the chip also has a little extra noise
+        there. On (recommended) keeps the picture clear of both. Off is for comparing, or at 20 MS/s on channels that
+        sit on the adapter's 5 MHz tuning steps (R2, R7 and all of bands A, E and Fatshark: 5 MHz to the side, where
+        the filter trims the brightest colours slightly) if full colour matters more than the edge stripes. Retunes every receiver
+        straight away.</div></div>
         <input type="checkbox" class="switch" data-s="offset_tune"></div>
       <div class="setting"><div><div class="setting-t">USB 3 recovery <span class="pill pill-warn">New</span></div>
         <div class="setting-d">On some USB 3 ports, mostly on older laptops, an adapter's USB link locks up now and then and the

@@ -27,6 +27,42 @@
 #include "sim.h"
 #include "stream88xx.h"
 
+
+// The 8812BU's 20 MHz receive filter at 20 MS/s, as fpvDROID models it (kp_replay --as20, #60; GPL-2.0): a 35-tap
+// Blackman-windowed sinc, -6 dB at 10.85 MHz (within 0.3 dB of the chip as far as 10.75 MHz, 1.5 dB beyond), then
+// every other sample.
+class Adapter20 {
+public:
+  Adapter20() {
+    double sum = 0;
+    for (int i = 0; i < kTaps; i++) {
+      const double k = i - (kTaps - 1) / 2.0, a = 2 * M_PI * i / (kTaps - 1);
+      _h[i] = static_cast<float>((k == 0 ? 2 * kEdge : std::sin(2 * M_PI * kEdge * k) / (M_PI * k)) *
+                                 (0.42 - 0.5 * std::cos(a) + 0.08 * std::cos(2 * a)));
+      sum += _h[i];
+    }
+    for (float &h : _h) h = static_cast<float>(h / sum);
+  }
+  // x: the next 2n samples at 40 MS/s; out: n at 20 MS/s
+  void run(const std::complex<float> *x, std::complex<float> *out, size_t n) {
+    _w.insert(_w.end(), x, x + 2 * n);
+    constexpr int kMid = kTaps / 2;
+    for (size_t o = 0; o < n; o++) {
+      const std::complex<float> *w = &_w[2 * o];
+      std::complex<float> acc = w[kMid] * _h[kMid];
+      for (int t = 0; t < kMid; t++) acc += (w[t] + w[kTaps - 1 - t]) * _h[t];
+      out[o] = acc;
+    }
+    _w.erase(_w.begin(), _w.end() - (kTaps - 1));
+  }
+
+private:
+  static constexpr int kTaps = 35;
+  static constexpr double kEdge = 10.85e6 / 40e6;
+  float _h[kTaps];
+  std::vector<std::complex<float>> _w = std::vector<std::complex<float>>(kTaps - 1);
+};
+
 namespace arx::sim {
 namespace {
 struct Recording {
@@ -259,6 +295,13 @@ void Receiver::worker() {
   std::vector<double> ph(recs.size(), 0);
   for (size_t r = 0; r < recs.size(); r++) pos[r] = (static_cast<size_t>(me) * 977777 * 2) % recs[r]->iq.size();
   std::vector<std::complex<float>> acc(N);
+  // 20 MS/s as the 8812BU makes it (wifi-sdr-0005): every other sample of what its 20 MHz receive filter passes.
+  // PLAYRX_SIM_20=fold: every other sample of the whole 40 MHz (the adapter before that patch: 10-20 MHz from the
+  // centre folded in); =avg: the pairs averaged (this simulator before).
+  const char *s20 = std::getenv("PLAYRX_SIM_20");
+  const int mode20 = s20 && std::string(s20) == "fold" ? 1 : s20 && std::string(s20) == "avg" ? 2 : 0;
+  std::vector<std::complex<float>> acc40(2 * N);
+  Adapter20 adapter20;
   // two video antennas: each path a Rayleigh fading channel (Jakes: 8 rays, ~4 Hz Doppler, a quad at speed),
   // independent of the other; the signal at amplitude kAmp, noise set by snr_db
   struct Ray { double f, ph; };
@@ -309,7 +352,9 @@ void Receiver::worker() {
     }
     // every recording at 40 MS/s, moved by (its centre - hw centre); decimated naively for lower rates
     const int dec = static_cast<int>(std::lround(40e6 / m.fs));
+    const bool at20 = dec == 2 && mode20 != 2;  // 20 MS/s through the filter's model, or folded (PLAYRX_SIM_20)
     std::fill(acc.begin(), acc.end(), std::complex<float>{});
+    if (at20) std::fill(acc40.begin(), acc40.end(), std::complex<float>{});
     for (size_t r = 0; r < recs.size(); r++) {
       const auto &rec = *recs[r];
       const double move = rec.centre - m.centre_hz;
@@ -325,7 +370,9 @@ void Receiver::worker() {
       for (size_t i = 0; i < N; i++) {
         std::complex<float> sum{};
         for (int k = 0; k < dec; k++) {
-          sum += std::complex<float>(rec.iq[p] / 16.f, rec.iq[p + 1] / 16.f) * lo;
+          const std::complex<float> v = std::complex<float>(rec.iq[p] / 16.f, rec.iq[p + 1] / 16.f) * lo;
+          if (at20) acc40[2 * i + k] += v;
+          sum += v;
           p += 2;
           if (p >= len) p = 0;
           lo *= rot;
@@ -335,6 +382,12 @@ void Receiver::worker() {
       lo /= std::abs(lo);
       ph[r] = std::arg(lo);
       pos[r] = p;
+    }
+    if (at20) {
+      if (mode20 == 1)
+        for (size_t i = 0; i < N; i++) acc[i] = acc40[2 * i];
+      else
+        adapter20.run(acc40.data(), acc.data(), N);
     }
     // path B is a gate antenna: the same signal ~26 dB down, rising to full strength for ~0.3 s as the quad
     // flies through the gate once a lap. Each virtual adapter's pilot laps at their own pace, +-1 s per lap.
@@ -387,8 +440,9 @@ void Receiver::worker() {
       const float nc = noise[np], nd = noise[np + 1];
       np = (np + 2) & (noise.size() - 1);
       // path A (video antenna) also rises at the gate, less: ~-17 dB below its peak elsewhere on the lap
-      const uint64_t w = q12(acc[i].real() * gate_a + na) | (q12(acc[i].imag() * gate_a + nb) << 12) |
-                         (q12(acc[i].real() * gate + nc) << 24) | (q12(acc[i].imag() * gate + nd) << 36);
+      uint64_t w = q12(acc[i].real() * gate_a + na) | (q12(acc[i].imag() * gate_a + nb) << 12) |
+                   (q12(acc[i].real() * gate + nc) << 24) | (q12(acc[i].imag() * gate + nd) << 36);
+      if (deaf) w = q12(18.f + (i & 3)) | (q12(-7.f) << 12) | (q12(-14.f + (i & 1)) << 24) | (q12(9.f) << 36);
       std::memcpy(bank.data() + 8 * i, &w, 8);
     }
     m.seq = seq++;

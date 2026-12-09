@@ -230,6 +230,11 @@ void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, doub
 
 // Watching: the hardware centre on the 5 MHz grid whose offset from the pilot is nearest kAim (either side), so
 // the video's swing (about +-2.5 MHz around the carrier) stays clear of the chip's DC point and inside the band.
+// At 20 MS/s the stream is the adapter's 20 MHz filter's (wifi-sdr-0005): a carrier 5 MHz off the centre (a channel
+// on the 5 MHz grid: the only other choice is the centre, the DC point) has its brightest colours trimmed slightly
+// (75 % bars in the simulator through fpvDROID's model of the filter: yellow 82 % of its colour, cyan 92 %, the rest
+// 96-100 %), against ~2 dB less noise than the folded stream before it (fpvDROID #60, on air). Kept beside the
+// channel: on it, without fpvDROID's blind spot repair, the chip's DC filter leaves edge stripes.
 static double offset_centre(double hz, double fs) {
   const double aim = fs >= 40e6 ? 6e6 : 4e6;
   const double c0 = std::round(hz / 5e6) * 5e6;
@@ -1196,10 +1201,12 @@ int Radio::diversity_fallback(int div, double fs, int64_t t, double pa, double p
 // kDeafMs and then 10 s, 20 s ... a minute: the adapter is reopened for a flat input alone, so a real fade doesn't
 // cost a reopen as the picture comes back. Each step is logged with the antennas' moving and standing levels.
 namespace {
-// A path is flat when its moving level is under kFlatDb (a deaf 8822B path measured ~-57 dBFS; the receiver's own
-// noise is well above), or kFlatUnderDcDb under its standing level (what is left moves too little to show as
-// noise: the black, noiseless picture seen in flight).
-constexpr float kFlatDb = -50.f, kFlatUnderDcDb = 15.f;
+// A path is flat when what moves is kFlatUnderDcDb under what stands still: the input's phase then hardly moves,
+// and the picture is black with no noise, as seen in flight. A receiver that hears nothing still has its own noise
+// moving (static on screen), so that is never flat. Or when hardly anything is there at all (kFlatDb: a dead input,
+// a couple of the ADC's steps). (A fixed level for the moving part alone was tried first: an empty channel's noise
+// in the simulator, -54 dBFS, fell under -50 and set it off; an adapter's own noise at a low gain could too.)
+constexpr float kFlatDb = -66.f, kFlatUnderDcDb = 15.f;
 constexpr int64_t kFlatMs = 40, kRetryMs = 300, kDeafMs = 2500;
 constexpr int kFlatTriesBeforeReopen = 2;  // reprograms that leave it flat: then the adapter reopened at once
 std::atomic<int> g_deaf_reopens{0};       // reopens in a row with no picture between (any radio)
