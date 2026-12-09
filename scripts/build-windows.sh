@@ -89,11 +89,16 @@ ctest --test-dir build -L playrx --output-on-failure
 
 step "6/6 ready-to-run folder"
 RUN=build/run
-# (Play RX still running from there: its exe can't be replaced, so this build goes beside it in build\run-new)
-if ! { [ ! -e "$RUN/PlayRX.exe" ] || cp build/PlayRX.exe "$RUN/PlayRX.exe" 2>/dev/null; }; then
-  RUN=build/run-new
-  echo "build\\run\\PlayRX.exe is in use: this build goes in build\\run-new"
-fi
+# Play RX (or its simulator) open: closed first, so the new build goes in build\run (asked to close, then made to
+# after 5 s)
+running() { tasklist //FI "IMAGENAME eq $1" //NH 2>/dev/null | grep -qi "$1"; }
+for exe in PlayRX.exe PlayRX_sim.exe; do
+  running "$exe" || continue
+  echo "closing $exe"
+  taskkill //IM "$exe" >/dev/null 2>&1 || true
+  for i in $(seq 1 50); do running "$exe" || break; sleep 0.1; done
+  running "$exe" && { taskkill //F //IM "$exe" >/dev/null 2>&1 || true; sleep 1; }
+done
 mkdir -p "$RUN/web"
 cp build/PlayRX.exe "$RUN/"
 cp build/PlayRX_sim.exe build/gen_testsignal.exe "$RUN/"
