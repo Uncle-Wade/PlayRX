@@ -246,6 +246,14 @@ static double offset_centre(double hz, double fs) {
   return best;
 }
 
+void Radio::set_filter20(bool on) {
+  if (_filter20.exchange(on) == on || !_rx) return;
+  wsdr::RxSettings s = _rx->settings();
+  s.filter20 = on;
+  _rx->set(s);  // (a hardware change: the stream restarts with it)
+  KP_LOGI("radio: 20 MHz receive filter at 20 MS/s %s", on ? "on" : "off (devourer's: 10-20 MHz folds in)");
+}
+
 bool Radio::set_offset_tuning(bool on) {
   std::lock_guard<std::mutex> l(_m);
   if (_offset == on) return false;
@@ -265,6 +273,7 @@ void Radio::tune(double hz, int rate_sel, bool watching, bool hdz) {
   s.rate_sel = rate_sel;
   s.wide = true;
   s.allow_gapped = rate_sel == 0;  // 80 MS/s only gapped (timing only: a wide view of several channels)
+  s.filter20 = _filter20.load();   // (wifi-sdr-0007: the 20 MHz receive filter at 20 MS/s)
   {
     std::lock_guard<std::mutex> l(_m);
     s.agc = _gain_db < 0;
@@ -714,7 +723,9 @@ void Radio::handle_watch(Bank &b) {
     // no weights or noise estimates from the last carrier; the paths' time offset from the one known at this rate
     _comb.reset(b.fs);
     _fb_stage = 0, _fb_bad_since = _fb_good_since = _fb_back_t = 0;
+    _repair.new_stream();  // (the chip's mean as rebuilt is the last stream's)
   } else if (b.gen != _fe_gen) {
+    _repair.new_stream();
     // same settings: keep the decoder; it re-phases onto the restarted stream within a few lines
     std::string why;
     if (_rx) why = _rx->status().last_fault;
@@ -771,6 +782,17 @@ void Radio::handle_watch(Bank &b) {
     KP_LOGI("radio: video antennas %s", div == kDivCombine ? "A + B combined" : div == kDivBest ? "the cleaner of A and B" : "A only");
   }
   const int64_t tnow = now_ms();
+  // Blind spot repair (fpvDROID): the adapter's DC filter undone on each path, ahead of the combiner; only where the
+  // chip's DC point is near the carrier (blind_spot_repair.h). After the levels above: those are of the samples as
+  // the chip gave them (the deaf watch goes by them).
+  {
+    double gain;
+    {
+      std::lock_guard<std::mutex> l(_m);
+      gain = _gain_db;  // (< 0: the chip's own gain control: the repair stands aside while it steps)
+    }
+    _repair.bank({b.fs, b.shift_hz, gain}, tnow, _iq, comb && _iqb.size() == _iq.size() ? &_iqb : nullptr);
+  }
   // the picture lost with both antennas in use: other ways tried until one locks (diversity_fallback)
   const int way = comb ? diversity_fallback(div, b.fs, tnow, pa, pb, _iq.size()) : 0;
   // a hole before this bank: the combiner must not delay a path with samples from before it

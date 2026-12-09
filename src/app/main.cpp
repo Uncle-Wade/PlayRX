@@ -280,6 +280,9 @@ struct Settings {
   int diversity = 1;
   bool repair = false;      // sparkle repair: FM clicks patched over, badly hit lines kept from the last field
   bool offset_tune = true;  // tune each receiver ~4 MHz beside its pilot (off the chip's DC point: no edge stripes)
+  bool blind_spot = true;   // Blind spot repair (fpvDROID): the adapter's DC filter undone where its DC point is near
+                            // the carrier (at 20 MS/s, or tuned on the channel)
+  bool filter20 = true;     // at 20 MS/s the adapter's 20 MHz receive filter (wifi-sdr-0005): nothing folds in
   bool smooth_lines = true; // each field's lines in place, the lines between interpolated (no stair-steps, no bobbing)
   bool steady_lines = true; // line timing as a gear-shifted second-order loop, edges between samples (kp::set_steady_lines)
   bool two_core = false;    // each feed's pictures built on a thread of their own (Radio::set_more_cores): slower PCs
@@ -667,7 +670,7 @@ void save_settings() {
   const Settings &s = g_settings;
   std::ostringstream f;
   f << "# AnalogRX settings\nbands=" << s.bands << "\nlan=" << s.lan << "\nguided=" << s.guided << "\nauto_gate=" << s.auto_gate << "\npasses=" << s.passes
-    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\ndvr_hevc=" << s.dvr_hevc << "\ndvr_quality=" << s.dvr_quality << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
+    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\ndvr_hevc=" << s.dvr_hevc << "\ndvr_quality=" << s.dvr_quality << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nblind_spot=" << s.blind_spot << "\nfilter20=" << s.filter20 << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
     << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_sources=" << s.obs_sources << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
     << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync << "\nrh_skip=" << s.rh_skip
@@ -700,6 +703,10 @@ void load_settings() {
       g_settings.repair = v == "1";
     } else if (k == "offset_tune") {
       g_settings.offset_tune = v == "1";
+    } else if (k == "blind_spot") {
+      g_settings.blind_spot = v == "1";
+    } else if (k == "filter20") {
+      g_settings.filter20 = v == "1";
     } else if (k == "smooth_lines") {
       g_settings.smooth_lines = v == "1";
     } else if (k == "steady_lines") {
@@ -821,7 +828,7 @@ std::string settings_json() {
   o << "],\"lan\":" << b(s.lan) << ",\"lan_active\":" << b(g_app.lan) << ",\"port\":" << g_feeds.port()
     << ",\"guided\":" << b(s.guided) << ",\"auto_gate\":" << b(s.auto_gate)
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
-    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << b(s.auto_fps) << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
+    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"blind_spot\":" << b(s.blind_spot) << ",\"filter20\":" << b(s.filter20) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << b(s.auto_fps) << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on) << ",\"obs_sources\":" << b(s.obs_sources)
     << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"dvr_hevc\":" << b(s.dvr_hevc) << ",\"dvr_quality\":" << s.dvr_quality << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
@@ -892,6 +899,14 @@ void apply_settings(const std::string &body) {
   if (jhas(body, "hd")) {
     s.hd = jbool(body, "hd");
     KP_LOGI("HD picture %s", s.hd ? "on" : "off");  // the radios pick it up on the next tick
+  }
+  if (jhas(body, "blind_spot")) {
+    s.blind_spot = jbool(body, "blind_spot");
+    KP_LOGI("blind spot repair %s", s.blind_spot ? "on" : "off");
+  }
+  if (jhas(body, "filter20")) {
+    s.filter20 = jbool(body, "filter20");
+    KP_LOGI("20 MHz receive filter %s", s.filter20 ? "on" : "off");
   }
   if (jhas(body, "offset_tune")) {
     s.offset_tune = jbool(body, "offset_tune");
@@ -1984,6 +1999,8 @@ void feed_timing() {
     }
     if (!timed) r.set_diversity(g_settings.diversity);  // Settings -> Diversity (takes effect at once)
     if (r.set_offset_tuning(g_settings.offset_tune)) tune_slot(i);  // Settings -> Tune beside the channel: retune
+    r.set_blind_spot_repair(g_settings.blind_spot);  // (takes effect with the next samples)
+    r.set_filter20(g_settings.filter20);             // (a change restarts the stream)
     // gate settings changed (on the tuning view): apply the gain
     const uint64_t v = g_timing.config_version(i);
     if (v != s->cfg_seen) {
@@ -2938,6 +2955,8 @@ LRESULT CALLBACK engine_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       rx->radio->set_gain(s.gain_applied);
       rx->radio->set_diversity(g_settings.diversity);
       rx->radio->set_offset_tuning(g_settings.offset_tune);
+      rx->radio->set_blind_spot_repair(g_settings.blind_spot);
+      rx->radio->set_filter20(g_settings.filter20);
       rx->radio->set_watch_rate(g_settings.msps == 40 ? 1 : 2);
       tune_slot(n);
     }

@@ -10,6 +10,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 K=third_party/kepyur
+ROOT=$(pwd)
 REL=0.9.3.43  # the release whose source package carries the radio libraries (as scripts/build-windows.sh)
 die() { echo "prepare-source: $*" >&2; exit 1; }
 
@@ -71,15 +72,23 @@ fi
 [ -f "$K/native/CMakeLists.txt" ] ||
   die "third_party/kepyur is missing: use the playrx-source-<version>.tar.gz from Releases, or git clone this repository"
 
-# Play RX's wifi-sdr patches newer than that release package (wifi-sdr-0004 on), each put on unless it is in already
-# (it comes off cleanly: patch -R --dry-run)
+# Play RX's wifi-sdr patches newer than that release package (wifi-sdr-0004 on), in order, each once: a patch put on
+# is written down in wifi-sdr/.playrx-patches. (A tree from before that list: a patch that comes off cleanly,
+# patch -R --dry-run, counts as on. Later patches may change the same lines, so the list is what counts after.)
 wsdr_newer() {
-  local p
+  local p n W="$K/third_party/wifi-sdr" L="$K/third_party/wifi-sdr/.playrx-patches"
   for p in patches/wifi-sdr-000[4-9]*.patch patches/wifi-sdr-00[1-9]*.patch; do
     [ -f "$p" ] || continue
-    if (cd "$K/third_party/wifi-sdr" && patch -p1 -R --dry-run -s -f < "../../../../$p" >/dev/null 2>&1); then continue; fi
+    n=$(basename "$p")
+    grep -qxF "$n" "$L" 2>/dev/null && continue
+    if [ ! -f "$L.started" ] && (cd "$W" && patch -p1 -R --dry-run -s -f < "$ROOT/$p" >/dev/null 2>&1); then
+      echo "$n" >> "$L"
+      continue
+    fi
     echo "   $p"
-    (cd "$K/third_party/wifi-sdr" && patch -p1 --forward --no-backup-if-mismatch < "../../../../$p") || die "$p does not apply"
+    (cd "$W" && patch -p1 --forward --no-backup-if-mismatch < "$ROOT/$p") || die "$p does not apply"
+    echo "$n" >> "$L"
+    touch "$L.started"
   done
 }
 if grep -qs "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h" && [ -f "$K/third_party/libusb/configure.ac" ]; then

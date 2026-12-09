@@ -1,0 +1,34 @@
+diff -ru a/src/receiver.cpp b/src/receiver.cpp
+--- a/src/receiver.cpp
++++ b/src/receiver.cpp
+@@ -188,7 +188,7 @@
+       const int w = width_of(x, _caps.cu);
+       // (Play League: a gain the running stream follows by itself is no hardware change)
+       return std::make_tuple(channel_for(x.centre > 0 ? x.centre : x.freq, w), w, x.rate_sel, x.agc,
+-                             x.agc || live_gain(x) ? 0 : igi_for(x.gain_db, _caps.cu));
++                             x.agc || live_gain(x) ? 0 : igi_for(x.gain_db, _caps.cu), x.filter20);
+     };
+     const bool same_hw = hw(n) == hw(_set);
+     _set = n;
+@@ -309,7 +309,8 @@
+     // the channel's width, and a 20 MS/s stream runs on a 40 MHz channel: the tap was every other sample of the
+     // 40 MHz band, with what lies 10 to 20 MHz from the centre folded into the stream (~2 dB of noise: on air,
+     // fpvDROID's patches/rate-20-filter.md). 8822C: devourer's, per width, as before.
+-    c.la.dfir = _caps.cu ? 0 : width >= 40 && fs >= width * 1e6 ? width : 20;
++    // Play RX (wifi-sdr-0007): RxSettings::filter20 false leaves it to devourer, as before 0005 (Settings, for comparing)
++    c.la.dfir = _caps.cu ? 0 : width >= 40 && fs >= width * 1e6 ? width : cur.filter20 ? 20 : 0;
+     if (!_caps.cu)
+       c.la.dma_type = kDmaBothPaths8822b;
+     c.gapped = cur.rate_sel < _caps.min_rate_sel;
+diff -ru a/src/receiver.h b/src/receiver.h
+--- a/src/receiver.h
++++ b/src/receiver.h
+@@ -60,6 +60,8 @@
+   bool agc = false;     // true: chip AGC; false: fixed gain (OFDM CCA off, IGI pinned)
+   double gain_db = 30;
+   bool allow_gapped = false; // rate_sel below min_rate_sel streams gapped (see BankMeta::gapped)
++  bool filter20 = true;      // Play RX (wifi-sdr-0005): 8812BU below the channel's width (20 MS/s): the BW20 RX DFIR
++                             // written (false: devourer's, which follows the 40 MHz channel: 10-20 MHz folds in)
+ };
+ 
+ struct RxCaps {

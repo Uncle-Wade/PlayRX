@@ -26,6 +26,9 @@ This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's di
   radio up again (the channel retuned so its synthesizer re-latches), or reopens the adapter if that isn't enough.
 - **20 MS/s through the adapter's 20 MHz filter** (fpvDROID [#60](https://github.com/Auburn/fpvDROID/pull/60)):
   nothing from 10 to 20 MHz away folds into the stream any more, about 2 dB less noise at the default rate.
+- **Blind spot repair** (fpvDROID's): the adapter's own filter at the centre of its tuning is undone, so a channel
+  near that centre has no edge stripes or ghosting; Settings > Receivers, on by default. The 20 MHz filter has a
+  toggle there too.
 - **The low latency window has the feed to itself:** the main window stops drawing that feed meanwhile (no CPU spent
   on the same picture twice).
 - **A log file:** `%APPDATA%\Play RX\log.txt` (the last run's in `log.prev.txt`), every line timed, with both
@@ -162,7 +165,8 @@ fail stops there.
 
 ### Developing and testing
 
-- **Tests:** `ctest --test-dir build -L playrx` (`tests/`; the two-antenna combiner). `ctest --test-dir build`
+- **Tests:** `ctest --test-dir build -L playrx` (`tests/`; the two-antenna combiner, and fpvDROID's tests of the
+  DC filter undoing). `ctest --test-dir build`
   also runs kepyur's own tests (label `kp`).
 - **The log:** `log.txt` in the data folder (Windows `%APPDATA%\Play RX`, macOS `~/Library/Application
   Support/Play RX`, Linux `~/.local/share/play-rx` or the service's), the previous run's in `log.prev.txt`; the
@@ -174,6 +178,10 @@ fail stops there.
   - `PLAYRX_SIM_DEAF=S`: from S seconds in, both antennas go deaf (a standing level, almost nothing moving, as the
     8812BU did in flight) until the radio is reprogrammed; then again S seconds later. With
     `PLAYRX_SIM_DEAF_STUBBORN=1` only reopening the adapter ends it. The log shows how fast the picture comes back.
+  - `PLAYRX_SIM_DCF=0`: without the adapter's DC filter (the simulator has it by default, 5.6 us, so the blind
+    spot shows where the tuning sits near the carrier, and Blind spot repair can be seen to undo it).
+  - `PLAYRX_SIM_20=fold|avg`: 20 MS/s folded (the adapter without its 20 MHz filter) or averaged (this simulator
+    before); otherwise as the 20 MHz receive filter setting says.
   - `--sim-two-antennas` (a command-line option): path B a second video antenna with its own fading, for diversity;
     `--sim-snr DB` the signal-to-noise ratio.
 - **Contributing a fix to the radio libraries** (wifi-sdr, devourer, libusb): they come from the last release's

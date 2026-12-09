@@ -299,7 +299,18 @@ void Receiver::worker() {
   // PLAYRX_SIM_20=fold: every other sample of the whole 40 MHz (the adapter before that patch: 10-20 MHz from the
   // centre folded in); =avg: the pairs averaged (this simulator before).
   const char *s20 = std::getenv("PLAYRX_SIM_20");
-  const int mode20 = s20 && std::string(s20) == "fold" ? 1 : s20 && std::string(s20) == "avg" ? 2 : 0;
+  const int mode20_env = s20 && std::string(s20) == "fold" ? 1 : s20 && std::string(s20) == "avg" ? 2 : s20 ? 0 : -1;
+  int mode20 = 0;
+  // The adapter's DC filter, as the chip has it ahead of its converter: one pole, 5.6 us (fpvDROID's dc_restore.h:
+  // 4.6 to 6 us measured). A carrier near the stream's centre loses to it: stripes from the left edge, the blind
+  // spot that Blind spot repair undoes. PLAYRX_SIM_DCF=0: none (this simulator before).
+  const bool dcf_on = !(std::getenv("PLAYRX_SIM_DCF") && std::string(std::getenv("PLAYRX_SIM_DCF")) == "0");
+  std::complex<float> dcf_mean[2] = {};
+  const auto dcf = [&](int path, std::complex<float> x, float g) {
+    if (!dcf_on) return x;
+    dcf_mean[path] += (x - dcf_mean[path]) * g;
+    return x - dcf_mean[path];
+  };
   std::vector<std::complex<float>> acc40(2 * N);
   Adapter20 adapter20;
   // two video antennas: each path a Rayleigh fading channel (Jakes: 8 rays, ~4 Hz Doppler, a quad at speed),
@@ -352,7 +363,10 @@ void Receiver::worker() {
     }
     // every recording at 40 MS/s, moved by (its centre - hw centre); decimated naively for lower rates
     const int dec = static_cast<int>(std::lround(40e6 / m.fs));
+    // the 20 MHz filter as the setting has it (RxSettings::filter20), unless PLAYRX_SIM_20 says
+    mode20 = mode20_env >= 0 ? mode20_env : s.filter20 ? 0 : 1;
     const bool at20 = dec == 2 && mode20 != 2;  // 20 MS/s through the filter's model, or folded (PLAYRX_SIM_20)
+    const float dcf_g = static_cast<float>(1 / (5.6e-6 * m.fs));
     std::fill(acc.begin(), acc.end(), std::complex<float>{});
     if (at20) std::fill(acc40.begin(), acc40.end(), std::complex<float>{});
     for (size_t r = 0; r < recs.size(); r++) {
@@ -428,8 +442,9 @@ void Receiver::worker() {
         np = (np + 2) & (noise.size() - 1);
         const float nc = noise[np] * noise_scale, nd = noise[np + 1] * noise_scale;
         np = (np + 2) & (noise.size() - 1);  // B's noise its own, not A's of the next sample (a false lag of 1)
-        const std::complex<float> xa = acc[i] * ha, xb = acc[i] * hb;
-        uint64_t w = q12(xa.real() + na) | (q12(xa.imag() + nb) << 12) | (q12(xb.real() + nc) << 24) | (q12(xb.imag() + nd) << 36);
+        const std::complex<float> xa = dcf(0, acc[i] * ha + std::complex<float>(na, nb), dcf_g),
+                                  xb = dcf(1, acc[i] * hb + std::complex<float>(nc, nd), dcf_g);
+        uint64_t w = q12(xa.real()) | (q12(xa.imag()) << 12) | (q12(xb.real()) << 24) | (q12(xb.imag()) << 36);
         if (deaf) w = q12(18.f + (i & 3)) | (q12(-7.f) << 12) | (q12(-14.f + (i & 1)) << 24) | (q12(9.f) << 36);  // DC, ~no noise
         std::memcpy(bank.data() + 8 * i, &w, 8);
       }
@@ -440,8 +455,9 @@ void Receiver::worker() {
       const float nc = noise[np], nd = noise[np + 1];
       np = (np + 2) & (noise.size() - 1);
       // path A (video antenna) also rises at the gate, less: ~-17 dB below its peak elsewhere on the lap
-      uint64_t w = q12(acc[i].real() * gate_a + na) | (q12(acc[i].imag() * gate_a + nb) << 12) |
-                   (q12(acc[i].real() * gate + nc) << 24) | (q12(acc[i].imag() * gate + nd) << 36);
+      const std::complex<float> ya = dcf(0, acc[i] * gate_a + std::complex<float>(na, nb), dcf_g),
+                                yb = dcf(1, acc[i] * gate + std::complex<float>(nc, nd), dcf_g);
+      uint64_t w = q12(ya.real()) | (q12(ya.imag()) << 12) | (q12(yb.real()) << 24) | (q12(yb.imag()) << 36);
       if (deaf) w = q12(18.f + (i & 3)) | (q12(-7.f) << 12) | (q12(-14.f + (i & 1)) << 24) | (q12(9.f) << 36);
       std::memcpy(bank.data() + 8 * i, &w, 8);
     }

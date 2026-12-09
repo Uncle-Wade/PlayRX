@@ -768,12 +768,26 @@ views.settings = (el, arg) => {
       <div class="setting"><div><div class="setting-t">Tune beside the channel</div>
         <div class="setting-d">Each adapter tunes to one side of its pilot's channel (3 to 5 MHz at 20 MS/s, 5 to 7 at 40). Its chip
         filters out whatever sits at the very centre of its tuning, and on the channel itself that is the picture's black
-        level: the result is stripes at the left edge and faint ghost outlines; the chip also has a little extra noise
-        there. On (recommended) keeps the picture clear of both. Off is for comparing, or at 20 MS/s on channels that
-        sit on the adapter's 5 MHz tuning steps (R2, R7 and all of bands A, E and Fatshark: 5 MHz to the side, where
-        the filter trims the brightest colours slightly) if full colour matters more than the edge stripes. Retunes every receiver
+        level: the result is stripes at the left edge and faint ghost outlines (Blind spot repair, below, undoes them);
+        the chip also has a little extra noise there. On (recommended at 40 MS/s) keeps the picture clear of both. At
+        20 MS/s with Blind spot repair on, Off gives the clean full-colour picture on channels that sit on the
+        adapter's 5 MHz tuning steps (R2, R7 and all of bands A, E and Fatshark), where On tunes 5 MHz to the side and
+        the 20 MHz filter trims the brightest colours slightly. Retunes every receiver
         straight away.</div></div>
         <input type="checkbox" class="switch" data-s="offset_tune"></div>
+      <div class="setting"><div><div class="setting-t">Blind spot repair <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">Undoes the adapter's own filter at the centre of its tuning (fpvDROID's), so a channel close to
+        that centre is clean too: no stripes at the left edge, no ghost outlines. It works only where it is needed: at
+        20 MS/s, or with Tune beside the channel off (at 40 MS/s with it on, the centre is too far from the picture to
+        matter). It measures the adapter as it goes and steps aside on weak signals and while the adapter's own gain
+        control steps. On (recommended); off to compare. Takes effect at once.</div></div>
+        <input type="checkbox" class="switch" data-s="blind_spot"></div>
+      <div class="setting"><div><div class="setting-t">20 MHz receive filter <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">At 20 MS/s, the adapter's own 20 MHz filter ahead of the stream (fpvDROID's finding): without it,
+        noise from 10 to 20 MHz away folds into the picture (about 2 dB less range). With it, a channel 5 MHz beside
+        the adapter's tuning (Tune beside the channel on, on R2, R7 and bands A, E and Fatshark) has its brightest
+        colours trimmed slightly. On (recommended); no effect at 40 MS/s. Restarts the receivers' streams.</div></div>
+        <input type="checkbox" class="switch" data-s="filter20"></div>
       <div class="setting"><div><div class="setting-t">USB 3 recovery <span class="pill pill-warn">New</span></div>
         <div class="setting-d">On some USB 3 ports, mostly on older laptops, an adapter's USB link locks up now and then and the
         picture drops out for a few seconds. On (recommended): after the first lockup on this PC, the adapter frees itself in

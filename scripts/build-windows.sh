@@ -59,16 +59,25 @@ else
   grep -q "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h"
   echo "taken from $TGZ"
 fi
-# Play RX's wifi-sdr patches newer than that release package (wifi-sdr-0004 on), each put on unless it is in already
-# (it comes off cleanly: patch -R --dry-run). The package was made on Windows: its text files may have Windows line
-# ends (CR LF), so a patch is given them too where receiver.h has them.
+# Play RX's wifi-sdr patches newer than that release package (wifi-sdr-0004 on), in order, each once: a patch put on
+# is written down in wifi-sdr/.playrx-patches. (A tree from before that list: a patch that comes off cleanly,
+# patch -R --dry-run, counts as on. Later patches may change the same lines, so the list is what counts after.) The
+# package was made on Windows: its text files may have Windows line ends (CR LF), so a patch is given them too.
 W="$K/third_party/wifi-sdr"
+L="$W/.playrx-patches"
+if grep -q $'\r' "$W/src/receiver.h"; then crlf() { sed 's/$/\r/' "$1"; }; opt=--binary; else crlf() { cat "$1"; }; opt=; fi
 for p in patches/wifi-sdr-000[4-9]*.patch patches/wifi-sdr-00[1-9]*.patch; do
   [ -f "$p" ] || continue
-  if grep -q $'\r' "$W/src/receiver.h"; then crlf() { sed 's/$/\r/' "$1"; }; opt=--binary; else crlf() { cat "$1"; }; opt=; fi
-  if crlf "$p" | (cd "$W" && patch -p1 $opt -R --dry-run -s -f >/dev/null 2>&1); then continue; fi
+  n=$(basename "$p")
+  grep -qxF "$n" "$L" 2>/dev/null && continue
+  if [ ! -f "$L.started" ] && crlf "$p" | (cd "$W" && patch -p1 $opt -R --dry-run -s -f >/dev/null 2>&1); then
+    echo "$n" >> "$L"
+    continue
+  fi
   echo "  $p"
   crlf "$p" | (cd "$W" && patch -p1 $opt --forward --no-backup-if-mismatch)
+  echo "$n" >> "$L"
+  touch "$L.started"
 done
 
 step "4/6 libusb with WinUSB RAW_IO (for 40 MS/s)"
