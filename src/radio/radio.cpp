@@ -315,7 +315,7 @@ void Radio::set_gain(double db) {
   _gain_db = db;
 }
 
-void Radio::set_combine(bool on) { _combine = on; }
+void Radio::set_diversity(int mode) { _diversity = mode; }
 
 
 std::vector<Pilot> Radio::pilots() {
@@ -696,6 +696,8 @@ void Radio::handle_watch(Bank &b) {
     });
     _fe_fs = b.fs;
     _fe_shift = b.shift_hz;
+    // no weights or noise estimates from the last carrier; the paths' time offset from the one known at this rate
+    _comb.reset(b.fs);
   } else if (b.gen != _fe_gen) {
     // same settings: keep the decoder; it re-phases onto the restarted stream within a few lines
     std::string why;
@@ -723,24 +725,34 @@ void Radio::handle_watch(Bank &b) {
     po.rate = std::max<unsigned>(po.rate, static_cast<unsigned>(_auto_rate));  // decoding behind (auto_rate_tick)
     _fe->set_picture(po);
   }
-  const bool comb = _combine.load();
+  const int div = _diversity.load();
+  const bool comb = div != kDivOff;
   double pa, pb;
   unpack_ab(b, comb, pa, pb);
   measure(b, pa, pb);
-  if (comb != _combine_was) {
-    _comb.reset();
-    _combine_was = comb;
-    KP_LOGI("radio: video antennas %s", comb ? "A + B combined" : "A only");
+  if (div != _diversity_was) {
+    _comb.reset(b.fs, div == kDivBest);
+    _diversity_was = div;
+    KP_LOGI("radio: video antennas %s", div == kDivCombine ? "A + B combined" : div == kDivBest ? "the cleaner of A and B" : "A only");
   }
-  if (comb) _comb.process(_iq.data(), _iqb.data(), std::min(_iq.size(), _iqb.size()), b.fs);
+  // a hole before this bank: the combiner must not delay a path with samples from before it
+  if (gap) _comb.cut();
+  if (comb) _comb.process(_iq.data(), _iqb.data(), std::min(_iq.size(), _iqb.size()));
   const int64_t tnow = now_ms();
   if (tnow - _comb_t0_ms >= 1000) {
     _comb_t0_ms = tnow;
     ComboStatus cs;
-    cs.on = comb;
+    cs.mode = div;
     if (comb) cs.s = _comb.take_stats();
-    std::lock_guard<std::mutex> l(_m);
-    _comb_status = cs;
+    bool news;
+    {
+      std::lock_guard<std::mutex> l(_m);
+      news = comb && (_comb_status.mode == kDivOff || cs.s.lag != _comb_status.s.lag || cs.s.lag_measured != _comb_status.s.lag_measured);
+      _comb_status = cs;
+    }
+    if (news)
+      KP_LOGI("radio: antenna B taken as %d samples (%.0f ns) ahead of A, %s", cs.s.lag, cs.s.lag / b.fs * 1e9,
+              cs.s.lag_measured ? "measured" : "none until measured");
   }
   std::vector<float> d;
   {
@@ -1227,7 +1239,8 @@ std::string Radio::status_json() {
     << ",\"lines_kept\":" << _vstats.lines_kept << ",\"colour\":" << (_vstats.colour ? "true" : "false") << ",\"wide\":" << _vstats.wide << "}";
   {
     const auto &d = _comb_status.s;
-    o << ",\"antennas\":{\"combine\":" << (_comb_status.on ? "true" : "false") << ",\"snr_a\":" << d.snr_a_db
+    o << ",\"antennas\":{\"diversity\":" << _comb_status.mode << ",\"lag\":" << d.lag << ",\"lag_measured\":"
+      << (d.lag_measured ? "true" : "false") << ",\"active\":" << d.active << ",\"switches\":" << d.switches << ",\"snr_a\":" << d.snr_a_db
       << ",\"snr_b\":" << d.snr_b_db << ",\"snr_c\":" << d.snr_c_db << ",\"b_share\":" << d.b_share
       << ",\"a_fade\":" << d.a_fade << ",\"rescued\":" << d.rescued << ",\"coherence\":" << d.coherence << "}";
   }

@@ -79,9 +79,10 @@ public:
   // video never sits on the chip's DC point: its DC filter eats whatever brightness lands there and rings when
   // the picture moves off it (stripes at the left edge, ghost outlines). Returns true when it changed (retune).
   bool set_offset_tuning(bool on);
-  // AnalogRX: two-antenna video: true = paths A and B combined before demodulation (combine.h), false = A only.
-  // Takes effect at once (no retune).
-  void set_combine(bool on);
+  // AnalogRX: two-antenna video (combine.h): kDivOff = A only, kDivCombine = paths A and B combined before
+  // demodulation, kDivBest = the cleaner of A and B alone (less CPU). Takes effect at once (no retune).
+  static constexpr int kDivOff = 0, kDivCombine = 1, kDivBest = 2;
+  void set_diversity(int mode);
   // HD picture (steady picture, channel filter) and Sharp OSD (clean colour at sharp edges, still weave); any thread
   void set_hd(bool on) { _hd = on; }
   bool hd() const { return _hd; }
@@ -101,8 +102,8 @@ public:
   static bool more_cores();
   bool is_idle();  // idle() and nothing since
   struct ComboStatus {
-    bool on = false;
-    arx::Combiner::Stats s;  // the last second
+    int mode = 0;            // kDivOff / kDivCombine / kDivBest
+    arx::Combiner::Stats s;  // the last second; the time offset between the paths as of its end (none while Off)
   };
 
   std::string status_json();   // for the UI (polled)
@@ -219,12 +220,12 @@ private:
   double _fe_fs = 0, _fe_shift = 0;
   std::vector<cf> _iq, _iqb;
   // two-antenna video
-  std::atomic<bool> _combine{false};
+  std::atomic<int> _diversity{0};
   std::atomic<bool> _hd{false}, _osd{false};
   std::atomic<int> _battery{0};
   static size_t batch_banks(double fs, size_t bytes);
   bool batching() const { return _battery.load(std::memory_order_relaxed) >= 3 && !_lowlat.load(std::memory_order_relaxed); }
-  bool _combine_was = false;  // DSP thread: what the last bank did (reset the combiner on a change)
+  int _diversity_was = 0;  // DSP thread: what the last bank did (start the combiner afresh on a change)
   arx::Combiner _comb;
   int64_t _comb_t0_ms = 0;
   ComboStatus _comb_status;  // under _m

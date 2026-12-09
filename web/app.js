@@ -68,9 +68,14 @@ function abInfo(p) {
   if (!d || !d.on) return '<span class="faint">Off</span>';
   if (d.snr_a <= -99) return '<span class="faint">On</span>';
   if (d.snr_a < 0 && d.snr_b < 0) return '<span class="faint">On · no signal</span>';
+  const lag = d.lag_measured ? ` · B ${d.lag === 0 ? 'in step with A' : `${Math.abs(d.lag)} sample${Math.abs(d.lag) === 1 ? '' : 's'} ${d.lag > 0 ? 'ahead of' : 'behind'} A (lined up)`}` : '';
+  if (d.best) {
+    const tipb = `Best: the cleaner antenna alone · A ${d.snr_a.toFixed(1)} dB, B ${d.snr_b.toFixed(1)} dB SNR · on B ${Math.round(d.b_share * 100)}% of the last second, ${d.switches} switch${d.switches === 1 ? '' : 'es'}${lag}`;
+    return `<span class="pill pill-good" title="${esc(tipb)}">Best · ${d.active ? 'B' : 'A'}</span>`;
+  }
   const share = Math.round(d.b_share * 100);
   const gain = d.snr_c - Math.max(d.snr_a, d.snr_b);
-  const tip = `A ${d.snr_a.toFixed(1)} dB, B ${d.snr_b.toFixed(1)} dB, combined ${d.snr_c.toFixed(1)} dB SNR · A faded ${(d.a_fade * 100).toFixed(0)}% of the time${d.a_fade > 0 ? `, ${Math.round(d.rescued * 100)}% of that rescued by B` : ''}`;
+  const tip = `A ${d.snr_a.toFixed(1)} dB, B ${d.snr_b.toFixed(1)} dB, combined ${d.snr_c.toFixed(1)} dB SNR · A faded ${(d.a_fade * 100).toFixed(0)}% of the time${d.a_fade > 0 ? `, ${Math.round(d.rescued * 100)}% of that rescued by B` : ''}${lag}`;
   const cls = d.coherence < 0.1 && d.snr_b < 0 ? 'pill-warn' : 'pill-good';
   const txt = d.coherence < 0.1 && d.snr_b < 0 ? 'B hears nothing' : `B ${share}% · +${Math.max(0, gain).toFixed(1)} dB`;
   return `<span class="pill ${cls}" title="${esc(tip)}">${txt}</span>`;
@@ -479,7 +484,7 @@ views.pilots = el => {
             ${fld('Channel', `<select class="select" data-k="mhz">${channelOptions(p.mhz, p.channel, p.system === 'hdzero')}</select>`)}
             ${fld('Video', `<select class="select" data-k="video">${videoOpts(p)}</select>`, 'Video from the adapter, or from a USB video receiver / capture card (set its channel on the receiver itself). With USB video the adapter only times laps (none needed with RotorHazard).')}
             ${fld('Adapter', `<select class="select" data-k="adapter">${adapterOpts(p)}</select>`, 'Which adapter this slot uses. Auto: whichever is free. Name adapters on Adapters &amp; scan.')}
-            ${fld('Diversity', '<span class="sl-val" data-k="abinfo"></span>', 'Settings → Diversity: both antennas combined')}
+            ${fld('Diversity', '<span class="sl-val" data-k="abinfo"></span>', 'Settings → Diversity: both antennas combined, or the cleaner one')}
             ${fld('Picture', `<select class="select" data-k="shape"><option value="0" ${p.shape ? '' : 'selected'}>Auto</option><option value="1" ${p.shape === 1 ? 'selected' : ''}>4:3</option><option value="2" ${p.shape === 2 ? 'selected' : ''}>16:9</option></select>`, 'The camera&#39;s picture shape (analog). 16:9: a 16:9 camera squeezes its picture into the 4:3 frame; it is shown 16:9 with black bars above and below, in the same box. Auto: 16:9 when the camera sends the widescreen signal (PAL WSS / NTSC ID-1). Many FPV cameras don&#39;t: then pick 16:9.')}
             ${rx ? fld('Gain', `<div class="row tight" style="flex-wrap:nowrap"><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? 30 : p.gain_db}" style="width:64px"><span class="faint">dB</span><button class="btn btn-sm btn-ghost" data-act="autogain" title="Set from the strongest signal of the last 20 s">Auto</button></div>`) : ''}
           </div></section>
@@ -737,10 +742,12 @@ views.settings = (el, arg) => {
         on many Windows PCs it drops out about once a second. Applies to every receiver straight away.</div></div>
         <select class="select" data-s="msps"><option value="20">20 MS/s</option><option value="40">40 MS/s</option></select></div>
       <div class="setting"><div><div class="setting-t">Diversity</div>
-        <div class="setting-d">Video from both of each adapter's antennas, like diversity goggles: A and B are combined into one
-        cleaner picture, so a fade on one antenna is covered by the other. Fit two video antennas to every adapter.
-        Costs about 10% of a CPU core per adapter. Applies to every receiver straight away.</div></div>
-        <input type="checkbox" class="switch" data-s="diversity"></div>
+        <div class="setting-d">Video from both of each adapter's antennas, like diversity goggles. Fit two video antennas to every
+        adapter. <b>Combine</b> (recommended): A and B added into one cleaner picture (up to ~3 dB better), so a fade on one
+        antenna is covered by the other. <b>Best</b>: the cleaner of A and B at any moment, switched without a jolt; the antenna
+        work takes under half of Combine's processor time, for laptops on battery and slow PCs. <b>Off</b>: antenna A only. Applies to every receiver
+        straight away.</div></div>
+        <select class="select" data-s="diversity"><option value="1">Combine</option><option value="2">Best</option><option value="0">Off</option></select></div>
       <div class="setting"><div><div class="setting-t">Tune beside the channel</div>
         <div class="setting-d">Each adapter tunes about 4 MHz to one side of its pilot's channel. Its chip filters out whatever
         sits at the very centre of its tuning, and on the channel itself that is the picture's black level: the result is
@@ -966,7 +973,7 @@ views.settings = (el, arg) => {
   });
   const offCam = onState(camShow);
   camShow();
-  $('[data-s=diversity]', el).addEventListener('change', e => toast(e.target.checked ? 'Diversity on: both antennas on every adapter' : 'Diversity off: antenna A only'));
+  $('[data-s=diversity]', el).addEventListener('change', e => toast({1: 'Diversity: both antennas combined on every adapter', 2: 'Diversity: the cleaner antenna on every adapter', 0: 'Diversity off: antenna A only'}[e.target.value]));
   usbCheck(el);
   let alive = true;
   const show = () => {

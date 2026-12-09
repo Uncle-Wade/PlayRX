@@ -351,6 +351,7 @@ void Receiver::worker() {
         const float na = noise[np] * noise_scale, nb = noise[np + 1] * noise_scale;
         np = (np + 2) & (noise.size() - 1);
         const float nc = noise[np] * noise_scale, nd = noise[np + 1] * noise_scale;
+        np = (np + 2) & (noise.size() - 1);  // B's noise its own, not A's of the next sample (a false lag of 1)
         const std::complex<float> xa = acc[i] * ha, xb = acc[i] * hb;
         const uint64_t w = q12(xa.real() + na) | (q12(xa.imag() + nb) << 12) | (q12(xb.real() + nc) << 24) | (q12(xb.imag() + nd) << 36);
         std::memcpy(bank.data() + 8 * i, &w, 8);
@@ -360,6 +361,7 @@ void Receiver::worker() {
       const float na = noise[np], nb = noise[np + 1];
       np = (np + 2) & (noise.size() - 1);
       const float nc = noise[np], nd = noise[np + 1];
+      np = (np + 2) & (noise.size() - 1);
       // path A (video antenna) also rises at the gate, less: ~-17 dB below its peak elsewhere on the lap
       const uint64_t w = q12(acc[i].real() * gate_a + na) | (q12(acc[i].imag() * gate_a + nb) << 12) |
                          (q12(acc[i].real() * gate + nc) << 24) | (q12(acc[i].imag() * gate + nd) << 36);
