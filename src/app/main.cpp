@@ -46,6 +46,7 @@ extern char **environ;
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <condition_variable>
 #include <cmath>
 #include <cstdio>
@@ -370,11 +371,10 @@ struct LogRing {
   std::deque<std::string> lines;
   uint64_t seq = 0;  // lines ever logged; lines.back() is number seq
 } g_log;
-#ifdef __linux__
-// Linux: the log also in <data folder>/log.txt (the previous run's in log.prev.txt), to read over SSH whether
-// the app runs in its window, from a terminal or as the service. Opened in main() once the data folder is known.
+// The log also in <data folder>/log.txt (the previous run's in log.prev.txt), every line with the time of day, so a
+// run can be looked into after it has ended (Windows: %APPDATA%\Play RX\log.txt; Linux: read over SSH whether the
+// app runs in its window, from a terminal or as the service). Opened in main() once the data folder is known.
 FILE *g_log_file = nullptr;
-#endif
 
 void log_sink(kp::LogLevel l, const char *line) {
   static const char *tag[] = {"D", "I", "W", "E"};
@@ -382,8 +382,20 @@ void log_sink(kp::LogLevel l, const char *line) {
   g_log.lines.push_back(std::string(tag[static_cast<int>(l)]) + " " + line);
 #ifdef __linux__
   std::fprintf(stderr, "%s %s\n", tag[static_cast<int>(l)], line);  // the service's journal
-  if (g_log_file) std::fprintf(g_log_file, "%s %s\n", tag[static_cast<int>(l)], line), std::fflush(g_log_file);
 #endif
+  if (g_log_file) {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+    const int ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000);
+    std::tm tmv{};
+#ifdef _WIN32
+    localtime_s(&tmv, &tt);
+#else
+    localtime_r(&tt, &tmv);
+#endif
+    std::fprintf(g_log_file, "%02d:%02d:%02d.%03d %s %s\n", tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms, tag[static_cast<int>(l)], line);
+    std::fflush(g_log_file);
+  }
   while (g_log.lines.size() > 500) g_log.lines.pop_front();
   g_log.seq++;
 }
@@ -2393,7 +2405,7 @@ std::string state_json() {
         << ",\"fps\":" << num(jnum(j, "fps"), 0) << ",\"busy\":" << num(jnum(j, "auto_rate"), 0) << ",\"lock\":" << num(jnum(j, "lock"), 2)
         << ",\"std\":" << q(jstr(j, "std")) << ",\"colour\":" << (jbool(j, "colour") ? "true" : "false")
         << ",\"gain_db\":" << num(s->gain_applied, 0) << ",\"url\":" << q(g_feeds.url(i))
-        << ",\"ab\":{\"on\":" << (jnum(j, "diversity") > 0 ? "true" : "false") << ",\"best\":" << (jnum(j, "diversity") == 2 ? "true" : "false")
+        << ",\"ab\":{\"on\":" << (jnum(j, "diversity") > 0 ? "true" : "false") << ",\"best\":" << (jnum(j, "diversity") == 2 ? "true" : "false") << ",\"fallback\":" << num(jnum(j, "fallback"), 0)
         << ",\"lag\":" << num(jnum(j, "lag"), 0) << ",\"lag_measured\":" << (jbool(j, "lag_measured") ? "true" : "false")
         << ",\"active\":" << num(jnum(j, "active"), 0) << ",\"switches\":" << num(jnum(j, "switches"), 0) << ",\"snr_a\":" << num(jnum(j, "snr_a", -99), 1)
         << ",\"snr_b\":" << num(jnum(j, "snr_b", -99), 1) << ",\"snr_c\":" << num(jnum(j, "snr_c", -99), 1)
@@ -3060,13 +3072,18 @@ int main(int argc_in, char **argv_in) {
     }
     // (fd stays open: the lock is held until the process ends)
   }
-  {
-    const auto lf = data_dir() / "log.txt";
-    std::error_code ec;
-    std::filesystem::rename(lf, data_dir() / "log.prev.txt", ec);
-    g_log_file = std::fopen(lf.string().c_str(), "w");
-  }
 #endif
+  {
+    auto lf = data_dir() / (g_app.sim ? "log.sim.txt" : "log.txt");
+    std::error_code ec;
+    std::filesystem::rename(lf, data_dir() / (g_app.sim ? "log.sim.prev.txt" : "log.prev.txt"), ec);
+    if (std::filesystem::exists(lf, ec)) lf = data_dir() / "log.second-copy.txt";  // in use: another Play RX writes it
+#ifdef _WIN32
+    g_log_file = _wfopen(lf.wstring().c_str(), L"w");
+#else
+    g_log_file = std::fopen(lf.string().c_str(), "w");
+#endif
+  }
   g_app.web_dir = find_web_dir();
   load_settings();
   KP_LOGI("%s %s %s: data in %s", kProduct, kVersion, g_app.sim ? "(simulated)" : "", narrow(data_dir().wstring()).c_str());

@@ -28,6 +28,14 @@ constexpr double kLagMinCoh2 = 0.04;
 // the same at every lag: neither says which lag is the right one.
 constexpr int kLagApart = 4;
 constexpr double kLagClear = 0.8;
+// Play RX: a measured lag replaces the one in use only when the one in use is clearly worse there (its correlation
+// under kLagKeep of the best's) in kLagVotes measurements in a row (each kLagEvery apart), the
+// same new lag each time. In flight (Play RX 0.9.4, 40 MS/s, one 0bda:b812, both antennas on one quad) the bare
+// best wandered -4 .. +2 from one half second to the next, over a correlation peak a few samples wide; each
+// change shifts one path by whole samples mid-stream, and a wrong one by 4 (100 ns) cancels the paths around the
+// colour subcarrier. The adapter's own offset is 0 at 40 MS/s (Play RX and fpvDROID both measured it).
+constexpr double kLagKeep = 0.9;
+constexpr int kLagVotes = 2;
 // Sums over a block are kept as this many partial sums side by side, one per position in a group of samples: the
 // compiler can then do a group at a time without being allowed to reorder float additions (-ffast-math).
 constexpr size_t kLanes = 8;
@@ -155,6 +163,7 @@ void Combiner::process(cf *a, const cf *b, size_t n) {
 
 // One more slice of the measurement of the time offset between the paths; after the last, the verdict.
 void Combiner::measure_lag(const cf *a, const cf *b, size_t n) {
+  if (_lag_pinned) return;
   if (_lag_wait > 0) {
     _lag_wait -= static_cast<int64_t>(n);
     return;
@@ -204,10 +213,22 @@ void Combiner::pick_lag() {
   for (int k = 0; k < kLags && clear; k++)
     if (std::abs(k - best) >= kLagApart && _q[k] > kLagClear * _q[best]) clear = false;
   if (!clear) return;  // nothing to go by this time: the offset stays what it was
-  int lag = best - kMaxLag;
-  // A true offset half way between two samples would have the two take turns: stay with the one in use while it
-  // is next to the best and about as good. Only with one measured: the 0 a stream starts from is nobody's verdict.
-  if (_lag_measured && std::abs(lag - _lag) == 1 && _q[_lag + kMaxLag] > 0.95 * _q[best]) lag = _lag;
+  const int lag = best - kMaxLag;
+  // The lag in use stays while it is about as good as the best (kLagKeep); a new one has to win kLagVotes times in
+  // a row. (fpvDROID's rule here kept the one in use only next to the best and within 0.95 of it.)
+  const bool keep = _q[_lag + kMaxLag] >= kLagKeep * _q[best];
+  if (lag == _lag || keep) {
+    _lag_votes = 0;
+    if (!_lag_measured) {  // the 0 a stream starts from, now confirmed
+      _lag_measured = true;
+      remember_lag();
+    }
+    return;
+  }
+  _lag_votes = lag == _lag_cand ? _lag_votes + 1 : 1;
+  _lag_cand = lag;
+  if (_lag_votes < kLagVotes) return;
+  _lag_votes = 0;
   _lag = lag;
   _lag_measured = true;
   remember_lag();

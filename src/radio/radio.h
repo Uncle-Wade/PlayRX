@@ -103,6 +103,7 @@ public:
   bool is_idle();  // idle() and nothing since
   struct ComboStatus {
     int mode = 0;            // kDivOff / kDivCombine / kDivBest
+    int fallback = 0;        // the diversity fall-back's way in use (Radio::_fb_stage; 0: none)
     arx::Combiner::Stats s;  // the last second; the time offset between the paths as of its end (none while Off)
   };
 
@@ -226,6 +227,13 @@ private:
   static size_t batch_banks(double fs, size_t bytes);
   bool batching() const { return _battery.load(std::memory_order_relaxed) >= 3 && !_lowlat.load(std::memory_order_relaxed); }
   int _diversity_was = 0;  // DSP thread: what the last bank did (start the combiner afresh on a change)
+  // Diversity fall-back (DSP thread; radio.cpp, diversity_fallback()): the picture lost with both antennas in use
+  // tries other ways until one locks. _video_ok: the decoder locked, as of its last ~250 ms (decode thread).
+  std::atomic<bool> _video_ok{false};
+  int64_t _ok_t_ms = 0;  // decode thread: when _video_ok was last set
+  int _fb_stage = 0, _fb_round = 0;  // 0: the setting's own way; 1: it afresh, the paths' offset held at 0; 2: A alone; 3: B alone
+  int64_t _fb_bad_since = 0, _fb_stage_t = 0, _fb_good_since = 0, _fb_back_t = 0, _fb_hold_ms = 0, _fb_log_t = 0;
+  int diversity_fallback(int div, double fs, int64_t t, double pa, double pb, size_t ns);
   arx::Combiner _comb;
   int64_t _comb_t0_ms = 0;
   ComboStatus _comb_status;  // under _m

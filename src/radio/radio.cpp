@@ -698,6 +698,7 @@ void Radio::handle_watch(Bank &b) {
     _fe_shift = b.shift_hz;
     // no weights or noise estimates from the last carrier; the paths' time offset from the one known at this rate
     _comb.reset(b.fs);
+    _fb_stage = 0, _fb_bad_since = _fb_good_since = _fb_back_t = 0;
   } else if (b.gen != _fe_gen) {
     // same settings: keep the decoder; it re-phases onto the restarted stream within a few lines
     std::string why;
@@ -733,16 +734,26 @@ void Radio::handle_watch(Bank &b) {
   if (div != _diversity_was) {
     _comb.reset(b.fs, div == kDivBest);
     _diversity_was = div;
+    _fb_stage = 0, _fb_bad_since = _fb_good_since = 0, _fb_hold_ms = 0;
     KP_LOGI("radio: video antennas %s", div == kDivCombine ? "A + B combined" : div == kDivBest ? "the cleaner of A and B" : "A only");
   }
+  const int64_t tnow = now_ms();
+  // the picture lost with both antennas in use: other ways tried until one locks (diversity_fallback)
+  const int way = comb ? diversity_fallback(div, b.fs, tnow, pa, pb, _iq.size()) : 0;
   // a hole before this bank: the combiner must not delay a path with samples from before it
   if (gap) _comb.cut();
-  if (comb) _comb.process(_iq.data(), _iqb.data(), std::min(_iq.size(), _iqb.size()));
-  const int64_t tnow = now_ms();
+  if (way == 2) {
+    // A alone: as with Diversity off
+  } else if (way == 3) {
+    _iq.swap(_iqb);  // B alone
+  } else if (comb) {
+    _comb.process(_iq.data(), _iqb.data(), std::min(_iq.size(), _iqb.size()));
+  }
   if (tnow - _comb_t0_ms >= 1000) {
     _comb_t0_ms = tnow;
     ComboStatus cs;
     cs.mode = div;
+    cs.fallback = comb ? _fb_stage : 0;
     if (comb) cs.s = _comb.take_stats();
     bool news;
     {
@@ -1024,6 +1035,7 @@ void Radio::decode_loop() {
       std::lock_guard<std::mutex> l(_m);
       _vstats = DecoderStats{};
       _fps = 0;
+      _video_ok = false;
     }
     // whole pictures built on a thread of their own: low latency, and two-core decoding (a third core for them)
     cur->set_async_frames(_lowlat.load(std::memory_order_relaxed) || more_cores());
@@ -1036,6 +1048,11 @@ void Radio::decode_loop() {
       if (_dpool.size() < 256) _dpool.push_back(std::move(blk.d));
     }
     const int64_t t = now_ms();
+    if (t - _ok_t_ms >= 250) {  // the diversity fall-back's view of the picture (diversity_fallback)
+      _ok_t_ms = t;
+      const auto s = cur->stats();
+      _video_ok.store(!s.acquiring && s.lock_recent > 0.5f, std::memory_order_relaxed);
+    }
     if (t - _fps_t0_ms >= 1000) {
       const auto s = cur->stats();
       std::lock_guard<std::mutex> l(_m);
@@ -1060,6 +1077,79 @@ void Radio::decode_loop() {
 // blocks dropped (128 waiting). Never with low latency, nor with Settings -> Keep up on a busy PC off. Then a step
 // to fewer fields drawn (every field -> 30/25 a second -> one in four), at most one step a second; and back a step
 // once it has been under 45 % busy, with no backlog, for 10 s (at the step below that is under ~70-90 %).
+// Diversity fall-back: with both antennas in use, a picture lost for kFbLostMs has other ways tried, kFbTryMs each
+// the first time round (kFbTrySlowMs after that, so that a weak signal, slower to acquire, isn't switched away from
+// before it can), in turn until one locks: the setting's own way started afresh with the paths' offset held at 0 (no weights,
+// estimates or offset from before), then antenna A alone, then B alone, and round again. One that locks is kept
+// for _fb_hold_ms, then the setting's own way is used again; if that loses the picture again within kFbRelapseMs,
+// the next hold is twice as long (up to kFbHoldMaxMs), back to kFbHoldMs once it has held for a minute. So nothing
+// in the combining can keep the picture away for more than a few seconds while one antenna alone would show it.
+// While lost, each antenna's level is logged (is there a signal at all?). Returns the way in use (_fb_stage).
+// Play RX 0.9.4: the picture lost in flight with both antennas combined, for ~45 s, the radio streaming throughout.
+namespace {
+constexpr int64_t kFbLostMs = 1500, kFbTryMs = 2000, kFbTrySlowMs = 6000, kFbHoldMs = 30000, kFbHoldMaxMs = 300000, kFbRelapseMs = 20000;
+}
+
+int Radio::diversity_fallback(int div, double fs, int64_t t, double pa, double pb, size_t ns) {
+  static const char *kWay[] = {"", "both antennas afresh (offset held at 0)", "antenna A alone", "antenna B alone"};
+  const char *own = div == kDivBest ? "the cleaner of A and B" : "A + B combined";
+  if (_fb_hold_ms == 0) _fb_hold_ms = kFbHoldMs;
+  const auto enter = [&](int s) {
+    _fb_stage = s;
+    _fb_stage_t = t;
+    if (s == 1) {
+      _comb.reset(fs, div == kDivBest);
+      _comb.pin_lag(0);
+    }
+    _comb.cut();
+    if (t - _fb_bad_since < 20000) KP_LOGW("radio: picture lost %.1f s: trying %s (diversity fall-back)", (t - _fb_bad_since) / 1e3, kWay[s]);
+  };
+  if (_video_ok.load(std::memory_order_relaxed)) {
+    _fb_bad_since = 0;
+    if (!_fb_good_since) {
+      _fb_good_since = t;
+      if (_fb_stage)
+        KP_LOGW("radio: picture back with %s (diversity fall-back); %s again in %lld s if it holds", kWay[_fb_stage], own,
+                static_cast<long long>(_fb_hold_ms / 1000));
+    }
+    if (_fb_stage == 0) {
+      if (_fb_back_t && t - _fb_back_t > 60000) _fb_hold_ms = kFbHoldMs, _fb_back_t = 0;  // the setting's way holds
+      return 0;
+    }
+    if (t - _fb_good_since >= _fb_hold_ms) {
+      _fb_stage = 0;
+      _fb_back_t = t;
+      _comb.reset(fs, div == kDivBest);
+      _comb.cut();
+      KP_LOGI("radio: diversity fall-back over: %s again", own);
+    }
+    return _fb_stage;
+  }
+  _fb_good_since = 0;
+  if (!_fb_bad_since) _fb_bad_since = _fb_log_t = t;
+  if (_fb_stage == 0) {
+    if (t - _fb_bad_since < kFbLostMs) return 0;
+    if (_fb_back_t && t - _fb_back_t < kFbRelapseMs) {  // the setting's own way lost it again soon: keep off it longer
+      _fb_hold_ms = std::min(2 * _fb_hold_ms, kFbHoldMaxMs);
+      KP_LOGW("radio: %s lost the picture again within %lld s: the next fall-back holds %lld s", own,
+              static_cast<long long>(kFbRelapseMs / 1000), static_cast<long long>(_fb_hold_ms / 1000));
+    }
+    _fb_back_t = 0;
+    _fb_round = 0;
+    enter(1);
+  } else if (t - _fb_stage_t >= (_fb_round ? kFbTrySlowMs : kFbTryMs)) {
+    if (_fb_stage == 3) _fb_round++;
+    enter(_fb_stage % 3 + 1);
+  }
+  // is there a signal? each antenna's level, every 5 s for the first minute, then every minute
+  if (t - _fb_log_t >= (t - _fb_bad_since < 60000 ? 5000 : 60000) && ns > 0) {
+    _fb_log_t = t;
+    const auto dbfs = [&](double p) { return 10 * std::log10(std::max(p / ns, 1e-3) / (2048.0 * 2048.0)); };
+    KP_LOGW("radio: no picture for %.0f s; antenna levels A %.1f dBFS, B %.1f dBFS", (t - _fb_bad_since) / 1e3, dbfs(pa), dbfs(pb));
+  }
+  return _fb_stage;
+}
+
 void Radio::auto_rate_tick(size_t queued, bool dropped) {
   const int64_t t = now_ms();
   const float load = _dload_now.load(std::memory_order_relaxed);
@@ -1239,7 +1329,7 @@ std::string Radio::status_json() {
     << ",\"lines_kept\":" << _vstats.lines_kept << ",\"colour\":" << (_vstats.colour ? "true" : "false") << ",\"wide\":" << _vstats.wide << "}";
   {
     const auto &d = _comb_status.s;
-    o << ",\"antennas\":{\"diversity\":" << _comb_status.mode << ",\"lag\":" << d.lag << ",\"lag_measured\":"
+    o << ",\"antennas\":{\"diversity\":" << _comb_status.mode << ",\"fallback\":" << _comb_status.fallback << ",\"lag\":" << d.lag << ",\"lag_measured\":"
       << (d.lag_measured ? "true" : "false") << ",\"active\":" << d.active << ",\"switches\":" << d.switches << ",\"snr_a\":" << d.snr_a_db
       << ",\"snr_b\":" << d.snr_b_db << ",\"snr_c\":" << d.snr_c_db << ",\"b_share\":" << d.b_share
       << ",\"a_fade\":" << d.a_fade << ",\"rescued\":" << d.rescued << ",\"coherence\":" << d.coherence << "}";

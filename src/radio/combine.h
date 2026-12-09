@@ -84,6 +84,12 @@ public:
   // The samples of the next process() do not follow on from the last one's (banks lost in between, or the stream
   // restarted): what was kept of the last ones for the delay is dropped. Everything else stays.
   void cut();
+  // Play RX: the time offset held at `lag` samples, not measured, until reset() (the radio's fall-back when the
+  // picture is lost, radio.cpp). Call cut() with it: the delay changes.
+  void pin_lag(int lag) {
+    _lag = lag;
+    _lag_pinned = true;
+  }
   // a: path A, replaced by the combined stream; b: path B (DSP thread only, like take_stats). Call it with a
   // bank at a time: the time offset is measured on the start of each call, and only on calls of at least
   // kBlock + 2 * kMaxLag samples.
@@ -145,6 +151,8 @@ private:
   double _fs;
   int _lag;                    // B leads A by this many samples
   bool _lag_measured = false;
+  bool _lag_pinned = false;    // pin_lag()
+  int _lag_cand = 0, _lag_votes = 0;  // a new lag measured, and how many times in a row (pick_lag)
   cf _tail_a[kMaxLag] = {}, _tail_b[kMaxLag] = {};  // each path's last samples of the previous process()
   bool _cut = true;            // there was no previous one to follow on from (the start, or cut())
   double _q[kLags] = {};       // the measurement under way: |correlation|^2 at each lag, summed over its slices,

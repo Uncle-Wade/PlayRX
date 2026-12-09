@@ -72,6 +72,10 @@ function abInfo(p) {
   if (!d || !d.on) return '<span class="faint">Off</span>';
   if (d.snr_a <= -99) return '<span class="faint">On</span>';
   if (d.snr_a < 0 && d.snr_b < 0) return '<span class="faint">On · no signal</span>';
+  if (d.fallback) {
+    const way = {1: 'both antennas afresh', 2: 'antenna A alone', 3: 'antenna B alone'}[d.fallback];
+    return `<span class="pill pill-warn" title="The picture was lost with both antennas in use: other ways are tried until one locks, and the setting's own way is used again once the picture has held (see the Log)">Fall-back · ${way}</span>`;
+  }
   const lag = d.lag_measured ? ` · B ${d.lag === 0 ? 'in step with A' : `${Math.abs(d.lag)} sample${Math.abs(d.lag) === 1 ? '' : 's'} ${d.lag > 0 ? 'ahead of' : 'behind'} A (lined up)`}` : '';
   if (d.best) {
     const tipb = `Best: the cleaner antenna alone · A ${d.snr_a.toFixed(1)} dB, B ${d.snr_b.toFixed(1)} dB SNR · on B ${Math.round(d.b_share * 100)}% of the last second, ${d.switches} switch${d.switches === 1 ? '' : 'es'}${lag}`;
