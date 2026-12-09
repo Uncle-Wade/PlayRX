@@ -83,8 +83,9 @@ You don't need to install anything else with brew by hand: the build script runs
 
 ## 4. Get the source
 
-**Recommended: the release's source archive.** It already contains everything (kepyur, its submodules and the
-patches applied), so no git is needed.
+**With git** (recommended: always the newest, and the way while the newest release has no source archive) is
+below. **Or the release's source archive**, when the release has one: it already contains everything (kepyur, its
+submodules and the patches applied), so no git is needed.
 
 1. Open [Releases](https://github.com/Uncle-Wade/PlayRX/releases) and download **`playrx-source-<version>.tar.gz`** (the newest).
 2. Unpack it into your home folder:
@@ -98,7 +99,7 @@ ls -d ~/playrx-source-*
 The last line shows the folder, e.g. `/Users/you/playrx-source-0.9.4.0`. (Double-clicking the archive in
 Finder also works; it unpacks into Downloads. Then use that folder below.)
 
-**Or with git** (for developers; the Command Line Tools include git):
+**With git** (the Command Line Tools include git):
 
 ```bash
 cd ~

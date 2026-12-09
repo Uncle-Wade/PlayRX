@@ -8,8 +8,13 @@
 #     not on wifi-sdr's public branches, so they are taken from Play RX's last release source package
 #     (playrx-source-<version>.tar.gz, from the GitHub release, kept in build\), where they are in place, patched
 #  4. libusb with WinUSB RAW_IO into /opt/arx-libusb (once)
-#  5. cmake + ninja: PlayRX.exe
+#  5. cmake + ninja: PlayRX.exe, PlayRX_sim.exe (the whole app with simulated adapters and transmitters),
+#     gen_testsignal.exe (its test transmitters) and Play RX's tests (run: a build whose tests fail says so)
+# --quick (scripts\Rebuild-PlayRX.bat): after a first full build, skips the toolchain (pacman): only what changed is
+# compiled, in about a minute.
 set -euo pipefail
+QUICK=0
+[ "${1:-}" = "--quick" ] && QUICK=1
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 REL=0.9.3.43  # the release whose source package carries the radio libraries
@@ -17,7 +22,7 @@ K=third_party/kepyur
 step() { echo; echo "=== $* ==="; }
 
 step "1/6 toolchain"
-scripts/setup-msys2.sh
+if [ $QUICK = 1 ] && [ -f build/build.ninja ]; then echo "skipped (--quick)"; else scripts/setup-msys2.sh; fi
 
 step "2/6 kepyur and its patches"
 git submodule update --init "$K"
@@ -80,7 +85,8 @@ fi
 
 step "5/6 build"
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target PlayRX PlayLeagueCam  # (PlayLeagueCam.dll: the virtual cameras)
+cmake --build build --target PlayRX PlayLeagueCam PlayRX_sim gen_testsignal combine_tests  # (PlayLeagueCam.dll: the virtual cameras)
+ctest --test-dir build -L playrx --output-on-failure
 
 step "6/6 ready-to-run folder"
 RUN=build/run
@@ -91,6 +97,7 @@ if ! { [ ! -e "$RUN/PlayRX.exe" ] || cp build/PlayRX.exe "$RUN/PlayRX.exe" 2>/de
 fi
 mkdir -p "$RUN/web"
 cp build/PlayRX.exe "$RUN/"
+cp build/PlayRX_sim.exe build/gen_testsignal.exe "$RUN/"
 cp -r web/. "$RUN/web/"
 for f in build/*.dll; do [ -f "$f" ] && cp "$f" "$RUN/"; done
 ldd build/PlayRX.exe | awk '/ucrt64|arx-libusb/ {print $3}' | while read -r dll; do cp -u "$dll" "$RUN/"; done

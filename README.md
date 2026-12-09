@@ -8,7 +8,7 @@ Built on [kepyur](https://github.com/gilankpam/kepyur), which does the radio and
 [wifi-sdr](https://github.com/gilankpam/wifi-sdr) and [devourer](https://github.com/OpenIPC/devourer). The
 decoder is [fpvDROID](https://github.com/Auburn/fpvDROID)'s analog decoder, as kepyur carries it.
 
-This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's different here (0.9.4):
+This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's different here (0.9.5):
 
 - **The decoder moved to kepyur `3c9f51d`** (fpvDROID's decoder), with Play RX's picture work carried over onto it
   (smooth lines, sparkle repair, HD / Sharp OSD, low latency lines) and **steady lines**: a line timing loop that
@@ -16,7 +16,18 @@ This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's di
 - **fpvDROID's fixes since then:** a picture locked upside down while a VTX boots is acquired again the right way
   up ([#44](https://github.com/Auburn/fpvDROID/pull/44)), and a weak antenna no longer drags diversity down
   ([#42](https://github.com/Auburn/fpvDROID/pull/42)).
-- **DVR** (Windows): record a feed to MP4, below.
+- **DVR** (Windows): record a feed to MP4, below; also from the low latency window (R, or its record button).
+- **Diversity: Combine, Best or Off** (fpvDROID [#40](https://github.com/Auburn/fpvDROID/pull/40)): the two
+  antennas lined up in time before they are combined, faster combining, and *Best* (the cleaner antenna alone, for
+  less CPU). If the picture is lost with both antennas in use, other ways (afresh, A alone, B alone) are tried
+  until one locks.
+- **A receiver that goes deaf is caught in ~0.25 s:** the 8812BU's receive path can stop mid-flight (black, no
+  noise, through stream restarts, for tens of seconds). Play RX sees the flat input within 40 ms and sets the
+  radio up again (the channel retuned so its synthesizer re-latches), or reopens the adapter if that isn't enough.
+- **The low latency window has the feed to itself:** the main window stops drawing that feed meanwhile (no CPU spent
+  on the same picture twice).
+- **A log file:** `%APPDATA%\Play RX\log.txt` (the last run's in `log.prev.txt`), every line timed, with both
+  antennas' levels each second, to look into a dropout after the flight.
 - **Busy laptops:** USB data the PC fell behind on is bridged instead of breaking the picture, *Keep up on a busy
   PC* draws 30 pictures a second while the PC can't keep up with 60 (and goes back by itself), a battery saver,
   the PC kept awake while you watch, and a replugged adapter locks again.
@@ -141,6 +152,34 @@ That gives `build/PlayRX.exe`, `build/PlayLeagueCam.dll` (the virtual cameras; t
 `build/PlayRX_sim.exe`. Each release also has `playrx-source-<version>.tar.gz`: the same source with the
 submodules and patches already in place, so it builds without git or `git apply` (this is also what the macOS
 and Linux guides use).
+
+**Quick rebuild:** after the first `scripts\Build-PlayRX.bat`, double-click `scripts\Rebuild-PlayRX.bat`: no MSYS2
+update and no toolchain step, only what changed is compiled (`scripts/build-windows.sh --quick`). Either one also
+builds `PlayRX_sim.exe` and `gen_testsignal.exe` into `build\run\` and runs Play RX's tests; a build whose tests
+fail stops there.
+
+### Developing and testing
+
+- **Tests:** `ctest --test-dir build -L playrx` (`tests/`; the two-antenna combiner). `ctest --test-dir build`
+  also runs kepyur's own tests (label `kp`).
+- **The log:** `log.txt` in the data folder (Windows `%APPDATA%\Play RX`, macOS `~/Library/Application
+  Support/Play RX`, Linux `~/.local/share/play-rx` or the service's), the previous run's in `log.prev.txt`; the
+  simulator writes `log.sim.txt`. The Log page and `http://localhost:8090/api/log` show the same lines (the last
+  500). Each status line has both antennas' levels: *moving* (signal and noise) and *standing* (the DC left over),
+  dBFS. A dropout reads as: levels falling over seconds (range), noise at the receiver's floor (transmitter off:
+  static on screen), or the moving level gone at once, flat (a deaf receiver: black, no noise).
+- **The simulator's test modes** (environment variables for `PlayRX_sim`):
+  - `PLAYRX_SIM_DEAF=S`: from S seconds in, both antennas go deaf (a standing level, almost nothing moving, as the
+    8812BU did in flight) until the radio is reprogrammed; then again S seconds later. With
+    `PLAYRX_SIM_DEAF_STUBBORN=1` only reopening the adapter ends it. The log shows how fast the picture comes back.
+  - `--sim-two-antennas` (a command-line option): path B a second video antenna with its own fading, for diversity;
+    `--sim-snr DB` the signal-to-noise ratio.
+- **Contributing a fix to the radio libraries** (wifi-sdr, devourer, libusb): they come from the last release's
+  source package with Play RX's patches in place; a patch newer than that package goes in `patches/` and is put on
+  by `scripts/prepare-source.sh` and `scripts/build-windows.sh` (see `wifi-sdr-0004` there: each such patch is
+  marked by something it adds, so it goes on once).
+
+### More
 
 - **Without hardware:** `PlayRX_sim.exe` runs the whole app with simulated adapters and transmitters. Make test
   transmitters first, e.g. `mkdir rec && build/gen_testsignal.exe rec/sim_R1 --mhz 5658 --label R1` (and
