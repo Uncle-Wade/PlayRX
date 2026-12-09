@@ -83,6 +83,8 @@ public:
   // demodulation, kDivBest = the cleaner of A and B alone (less CPU). Takes effect at once (no retune).
   static constexpr int kDivOff = 0, kDivCombine = 1, kDivBest = 2;
   void set_diversity(int mode);
+  // The deaf-receiver watch (radio.cpp, deaf_watch()): on for a radio someone watches, off for a warm spare.
+  void set_deaf_watch(bool on) { _deaf_on = on; }
   // HD picture (steady picture, channel filter) and Sharp OSD (clean colour at sharp edges, still weave); any thread
   void set_hd(bool on) { _hd = on; }
   bool hd() const { return _hd; }
@@ -235,6 +237,19 @@ private:
   int _fb_stage = 0, _fb_round = 0;  // 0: the setting's own way; 1: it afresh, the paths' offset held at 0; 2: A alone; 3: B alone
   int64_t _fb_bad_since = 0, _fb_stage_t = 0, _fb_good_since = 0, _fb_back_t = 0, _fb_hold_ms = 0, _fb_log_t = 0;
   int diversity_fallback(int div, double fs, int64_t t, double pa, double pb, size_t ns);
+  // Deaf receiver (DSP thread; radio.cpp, deaf_watch()): no picture for a few seconds, the radio is tuned again,
+  // then the adapter reopened (status_json reports rx_state "error" with _reopen_why: the app reopens it).
+  void deaf_watch(int64_t t, bool both);
+  void reprogram(const char *why, int64_t t);  // Receiver::reprogram(), logged
+  int64_t _deaf_since = 0, _deaf_next = 0, _flat_since = 0, _last_reprogram_ms = 0;
+  int _deaf_step = 0, _flat_tries = 0, _deaf_tries = 0;
+  bool _fe_renew = false;  // DSP thread: a fresh decoder at the restarted stream's first bank (reprogram)
+  std::atomic<uint64_t> _reprograms{0};
+  std::atomic<bool> _reopen_req{false}, _deaf_on{false};
+  std::string _reopen_why;  // under _m
+  // each antenna's input as of the last measured bank: its level (all of it), the part that moves (AC: signal and
+  // noise) and the part that stands still (DC), dBFS. A receiver that has gone deaf shows the AC part fallen away.
+  std::atomic<float> _ac_a_db{-99}, _ac_b_db{-99}, _dc_a_db{-99}, _dc_b_db{-99};
   arx::Combiner _comb;
   int64_t _comb_t0_ms = 0;
   ComboStatus _comb_status;  // under _m

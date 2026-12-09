@@ -1892,6 +1892,7 @@ void poll_status() {
       s->rx.radio->set_hd(g_settings.hd);  // HD picture (a radio can move between slots: set every tick)
       s->rx.radio->set_sharp_osd(g_settings.sharp_osd);
       s->rx.radio->set_battery(g_settings.battery);
+      s->rx.radio->set_deaf_watch(!parked(i) && !g_settings.timing_only);  // (a warm spare: nobody watches it)
       // the adapter went away (unplugged): give it up and look again
       const std::string st = jstr(s->rx.status, "rx_state");
       if (st == "lost" || st == "error") {

@@ -1,0 +1,47 @@
+diff -ru a/src/receiver.cpp b/src/receiver.cpp
+--- a/src/receiver.cpp
++++ b/src/receiver.cpp
+@@ -201,6 +201,11 @@
+   _restart = true;
+ }
+ 
++void Receiver::reprogram() {
++  _retune = true;
++  _restart = true;
++}
++
+ RxSettings Receiver::settings() const {
+   std::lock_guard<std::mutex> l(_m);
+   return _set;
+@@ -254,7 +259,7 @@
+     const double fs = rate_of(cur.rate_sel);
+     const double centre = centre_of(ch, width);
+     try {
+-      if (ch != _hw_channel || width != _hw_width) {
++      if (_retune.exchange(false) || ch != _hw_channel || width != _hw_width) {
+         _s->tune(ch, width);
+         _hw_channel = ch;
+         _hw_width = width;
+diff -ru a/src/receiver.h b/src/receiver.h
+--- a/src/receiver.h
++++ b/src/receiver.h
+@@ -159,6 +159,11 @@
+   // of gain_db alone on an 8812BU that streams continuously at fixed gain: the stream applies it while it runs,
+   // about 6 banks later (1.2 ms at 40 MS/s).
+   void set(const RxSettings &s);
++  // Play RX: the radio set up again at once with the settings it has: the channel tuned afresh (the RF synth made to
++  // re-latch, Session::tune) and the stream restarted. For an RX path that has gone deaf while streaming: on an
++  // 8812BU the picture went to nothing at once mid-flight, both paths together, and stayed so through stream
++  // restarts (which leave the channel alone) for ~40 s. ~10 ms of register writes and a restart's ~55 ms hole.
++  void reprogram();
+   RxSettings settings() const;
+   RxStatus status() const;
+ 
+@@ -194,6 +199,7 @@
+   int _hw_channel = 0, _hw_width = 20;
+   BankSink _sink;
+   std::atomic<bool> _active{false}, _restart{false}, _open{false};
++  std::atomic<bool> _retune{false};  // Play RX: reprogram(): tune the channel at the next start even if it is the same
+   // Play League live gain: the stream run for these settings follows _live_igi (StreamCfg::live_igi)
+   bool live_gain(const RxSettings &x) const { return !_caps.cu && !x.agc && x.rate_sel >= _caps.min_rate_sel; }
+   std::atomic<int> _live_igi{0}; // IGI of _set.gain_db, for the running stream

@@ -513,7 +513,7 @@ void Radio::dsp_loop() {
       else if (_status_ticks % 5 == 0 && _mode == Mode::Watch)
         KP_LOGI("status: watch %.1f MHz, cpu demod %.0f%% decode %.0f%%, dropped usb %llu decode %llu, restarts %llu, "
                 "%s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, gaps bridged %llu dropped %llu, "
-                "upside down %llu, level A %.1f B %.1f dBFS%s", _watch_hz / 1e6, _load * 100, _dload * 100,
+                "upside down %llu, level A %.1f B %.1f dBFS (moving A %.1f B %.1f, standing A %.1f B %.1f)%s", _watch_hz / 1e6, _load * 100, _dload * 100,
                 (unsigned long long)_dropped.load(), (unsigned long long)_ddropped.load(),
                 (unsigned long long)(_rx ? _rx->status().restarts : 0), _vstats.std_name,
                 _vstats.colour ? "colour" : "grey", _vstats.lock_recent, _fps,
@@ -521,6 +521,8 @@ void Radio::dsp_loop() {
                 (unsigned long long)_vstats.rephases, (unsigned long long)_vstats.gaps_filled,
                 (unsigned long long)_vstats.vgaps, (unsigned long long)_vstats.upside_down,
                 _lvl_a_db.load(std::memory_order_relaxed), _lvl_b_db.load(std::memory_order_relaxed),
+                _ac_a_db.load(std::memory_order_relaxed), _ac_b_db.load(std::memory_order_relaxed),
+                _dc_a_db.load(std::memory_order_relaxed), _dc_b_db.load(std::memory_order_relaxed),
                 _auto_rate_now.load() == 1 ? ", behind: 30 fps" : _auto_rate_now.load() == 2 ? ", behind: 1 field in 4" : "");
     }
   }
@@ -687,7 +689,14 @@ void Radio::handle_watch(Bank &b) {
   }
   // ignore banks from before the retune
   if (std::fabs(b.centre_hz + b.shift_hz - req) > 1e3) return;
-  if (!_fe || b.fs != _fe_fs || b.shift_hz != _fe_shift) {
+  // (after a reprogram, a fresh decoder for the restarted stream: the old one's lock was taken on the flat input, and
+  // would be held for seconds; acquiring afresh takes ~0.1 s)
+  const bool renew = _fe_renew && b.gen != _fe_gen;
+  if (renew) {
+    _fe_renew = false;
+    KP_LOGI("radio: a fresh decoder after reprogramming");
+  }
+  if (!_fe || renew || b.fs != _fe_fs || b.shift_hz != _fe_shift) {
     DecoderOpts o;
     _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, _frames, o);
     if (_lines) _fe->set_lines([this](const Line &l) {  // AnalogRX low latency: every line to _lines,
@@ -736,7 +745,20 @@ void Radio::handle_watch(Bank &b) {
     const auto dbfs = [&](double p) { return static_cast<float>(10 * std::log10(std::max(p / _iq.size(), 1e-3) / (2048.0 * 2048.0))); };
     _lvl_a_db.store(dbfs(pa), std::memory_order_relaxed);
     _lvl_b_db.store(dbfs(pb), std::memory_order_relaxed);
+    {  // the moving and the standing part of each path, every bank (a pass over it: the deaf-receiver watch)
+      const auto split = [&](const std::vector<cf> &x, double p, std::atomic<float> &ac, std::atomic<float> &dc) {
+        std::complex<double> m{};
+        for (const cf &v : x) m += std::complex<double>(v);
+        m /= static_cast<double>(x.size());
+        const double d = std::norm(m), a = std::max(p / x.size() - d, 0.0);
+        ac.store(static_cast<float>(10 * std::log10(std::max(a, 1e-3) / (2048.0 * 2048.0))), std::memory_order_relaxed);
+        dc.store(static_cast<float>(10 * std::log10(std::max(d, 1e-3) / (2048.0 * 2048.0))), std::memory_order_relaxed);
+      };
+      split(_iq, pa, _ac_a_db, _dc_a_db);
+      if (comb && _iqb.size() == _iq.size()) split(_iqb, pb, _ac_b_db, _dc_b_db);
+    }
   }
+  deaf_watch(now_ms(), comb);
   if (div != _diversity_was) {
     _comb.reset(b.fs, div == kDivBest);
     _diversity_was = div;
@@ -1054,7 +1076,7 @@ void Radio::decode_loop() {
       if (_dpool.size() < 256) _dpool.push_back(std::move(blk.d));
     }
     const int64_t t = now_ms();
-    if (t - _ok_t_ms >= 250) {  // the diversity fall-back's view of the picture (diversity_fallback)
+    if (t - _ok_t_ms >= 50) {  // the picture locked or not, for the diversity fall-back and the deaf watch
       _ok_t_ms = t;
       const auto s = cur->stats();
       _video_ok.store(!s.acquiring && s.lock_recent > 0.5f, std::memory_order_relaxed);
@@ -1097,6 +1119,7 @@ constexpr int64_t kFbLostMs = 1500, kFbTryMs = 2000, kFbTrySlowMs = 6000, kFbHol
 }
 
 int Radio::diversity_fallback(int div, double fs, int64_t t, double pa, double pb, size_t ns) {
+  if (_flat_since) return _fb_stage;  // a flat input: every way is deaf alike (the deaf watch reprograms the radio)
   static const char *kWay[] = {"", "both antennas afresh (offset held at 0)", "antenna A alone", "antenna B alone"};
   const char *own = div == kDivBest ? "the cleaner of A and B" : "A + B combined";
   if (_fb_hold_ms == 0) _fb_hold_ms = kFbHoldMs;
@@ -1132,7 +1155,7 @@ int Radio::diversity_fallback(int div, double fs, int64_t t, double pa, double p
     return _fb_stage;
   }
   _fb_good_since = 0;
-  if (!_fb_bad_since) _fb_bad_since = _fb_log_t = t;
+  if (!_fb_bad_since) _fb_bad_since = _fb_log_t = _fb_stage_t = t;  // (a way that had the picture gets its full try)
   if (_fb_stage == 0) {
     if (t - _fb_bad_since < kFbLostMs) return 0;
     if (_fb_back_t && t - _fb_back_t < kFbRelapseMs) {  // the setting's own way lost it again soon: keep off it longer
@@ -1154,6 +1177,119 @@ int Radio::diversity_fallback(int div, double fs, int64_t t, double pa, double p
     KP_LOGW("radio: no picture for %.0f s; antenna levels A %.1f dBFS, B %.1f dBFS", (t - _fb_bad_since) / 1e3, dbfs(pa), dbfs(pb));
   }
   return _fb_stage;
+}
+
+// Deaf receiver. Twice in flight (Play RX 0.9.4, one 0bda:b812 at 40 MS/s, the quad in sight and transmitting) the
+// picture went black at once, no noise, for ~35-45 s while the adapter kept streaming: both antennas fell together
+// to a flat input (a transmitter switched off gives static instead: noise, the picture held ~5 s), through stream
+// restarts, until it came back by itself. wifi-sdr has measured the 8822B's RX deaf the same way (session.cpp: RMS
+// 2.9 against 158) until its RF synth re-latches on a change of channel; a stream restart leaves the channel alone.
+//  - Fast: every bank, each antenna's moving level (AC: signal and noise, its standing DC taken out). All antennas in
+//    use under kFlatDb for kFlatMs with no picture locked: the radio reprogrammed (Receiver::reprogram: the channel
+//    tuned afresh, the synth made to re-latch, the stream restarted; the decoder kept, so it picks the picture up
+//    again where it is). ~60-100 ms to see it, ~70 ms to reprogram. Again after kRetryMs, 2x, 4x ... while still flat.
+//  - Still flat after kFlatTriesBeforeReopen reprograms: the adapter reopened (status_json says rx_state "error";
+//    the app opens it again). Reopens while the picture stays away wait 10 s, 20 s, 40 s, then a minute (across
+//    radios: g_deaf_reopens).
+//  - Backstop, whatever the cause: no picture for kDeafMs, reprogrammed.
+// No picture with an input that is not flat (noise: a transmitter off or out of range) is only reprogrammed, after
+// kDeafMs and then 10 s, 20 s ... a minute: the adapter is reopened for a flat input alone, so a real fade doesn't
+// cost a reopen as the picture comes back. Each step is logged with the antennas' moving and standing levels.
+namespace {
+// A path is flat when its moving level is under kFlatDb (a deaf 8822B path measured ~-57 dBFS; the receiver's own
+// noise is well above), or kFlatUnderDcDb under its standing level (what is left moves too little to show as
+// noise: the black, noiseless picture seen in flight).
+constexpr float kFlatDb = -50.f, kFlatUnderDcDb = 15.f;
+constexpr int64_t kFlatMs = 40, kRetryMs = 300, kDeafMs = 2500;
+constexpr int kFlatTriesBeforeReopen = 2;  // reprograms that leave it flat: then the adapter reopened at once
+std::atomic<int> g_deaf_reopens{0};       // reopens in a row with no picture between (any radio)
+std::atomic<int64_t> g_deaf_reopen_ms{0};  // the last one
+}
+
+void Radio::reprogram(const char *why, int64_t t) {
+  char lv[160];
+  std::snprintf(lv, sizeof lv, "moving A %.1f B %.1f, standing A %.1f B %.1f dBFS", _ac_a_db.load(), _ac_b_db.load(),
+                _dc_a_db.load(), _dc_b_db.load());
+  KP_LOGW("radio: %s (%s): reprogramming the radio", why, lv);
+  _reprograms++;
+  _last_reprogram_ms = t;
+  _fe_renew = true;
+  if (_rx) _rx->reprogram();
+}
+
+void Radio::deaf_watch(int64_t t, bool both) {
+  const bool ok = _video_ok.load(std::memory_order_relaxed);
+  if (ok) {
+    if (_deaf_step || _flat_tries) KP_LOGW("radio: picture back%s", _deaf_step == 2 ? " after reopening the adapter" : "");
+    _deaf_tries = 0;
+    _deaf_since = 0;
+    _deaf_step = 0;
+    _flat_since = 0;
+    _flat_tries = 0;
+    g_deaf_reopens = 0;
+    return;
+  }
+  if (_reopen_req.load()) return;
+  if (!_deaf_on.load(std::memory_order_relaxed)) {
+    _deaf_since = _flat_since = 0;
+    _deaf_step = _flat_tries = 0;
+    return;
+  }
+  // fast: a flat input (every antenna in use)
+  const auto flat_path = [](float ac, float dc) { return ac < kFlatDb || ac < dc - kFlatUnderDcDb; };
+  const bool flat = flat_path(_ac_a_db.load(std::memory_order_relaxed), _dc_a_db.load(std::memory_order_relaxed)) &&
+                    (!both || flat_path(_ac_b_db.load(std::memory_order_relaxed), _dc_b_db.load(std::memory_order_relaxed)));
+  if (!flat) {
+    _flat_since = 0;
+  } else {
+    if (!_flat_since) _flat_since = t;
+    const int64_t wait = _flat_tries == 0 ? kFlatMs : kRetryMs << std::min(_flat_tries - 1, 4);
+    // reprogrammed and still flat: the adapter reopened now rather than at the backstop's time
+    if (_flat_tries >= kFlatTriesBeforeReopen && t - _last_reprogram_ms >= kRetryMs && _deaf_step < 2) {
+      _deaf_next = t;
+      _deaf_step = 1;
+    } else if (t - _flat_since >= kFlatMs && t - std::max(_flat_since, _last_reprogram_ms) >= wait) {
+      char why[96];
+      std::snprintf(why, sizeof why, "input flat for %lld ms, no picture (attempt %d)", static_cast<long long>(t - _flat_since), _flat_tries + 1);
+      _flat_tries++;
+      reprogram(why, t);
+    }
+  }
+  // backstop: no picture at all
+  if (!_deaf_since) {
+    _deaf_since = t;
+    _deaf_next = t + kDeafMs;
+    return;
+  }
+  if (t < _deaf_next) return;
+  if (_deaf_step == 0 || (_deaf_step == 1 && !flat)) {
+    // no picture but the input is not flat (noise: a transmitter off or out of range, or a weak one): the radio
+    // reprogrammed, cheap, again after 10 s, 20 s ... a minute; the adapter is reopened only for a flat input
+    char why[96];
+    std::snprintf(why, sizeof why, "no picture for %.1f s", (t - _deaf_since) / 1e3);
+    reprogram(why, t);
+    _deaf_next = t + (_deaf_step == 0 ? kDeafMs : std::min<int64_t>(10000LL << std::min(_deaf_tries++, 3), 60000));
+    _deaf_step = 1;
+    return;
+  }
+  const int n = g_deaf_reopens.load();
+  const int64_t wait = n == 0 ? 0 : std::min<int64_t>(10000LL << std::min(n - 1, 3), 60000);
+  if (t - g_deaf_reopen_ms.load() < wait) {
+    _deaf_next = g_deaf_reopen_ms.load() + wait;
+    return;
+  }
+  g_deaf_reopens = n + 1;
+  g_deaf_reopen_ms = t;
+  _deaf_step = 2;
+  char why[256];
+  std::snprintf(why, sizeof why, "no picture for %.1f s after reprogramming (moving A %.1f B %.1f dBFS): reopening the adapter",
+                (t - _deaf_since) / 1e3, _ac_a_db.load(), _ac_b_db.load());
+  KP_LOGW("radio: %s", why);
+  {
+    std::lock_guard<std::mutex> l(_m);
+    _reopen_why = why;
+  }
+  _reopen_req = true;
 }
 
 void Radio::auto_rate_tick(size_t queued, bool dropped) {
@@ -1308,8 +1444,8 @@ std::string Radio::status_json() {
   std::lock_guard<std::mutex> l(_m);
   static const char *modes[] = {"idle", "scan", "watch", "test", "timing"};
   o << "{\"open\":" << (_open ? "true" : "false") << ",\"usb3\":" << (_superspeed ? "true" : "false")
-    << ",\"chip\":" << jstr(_chip) << ",\"rx_state\":" << jstr(wsdr::rx_state_name(rs.state))
-    << ",\"rx_error\":" << jstr(rs.error) << ",\"last_fault\":" << jstr(rs.last_fault)
+    << ",\"chip\":" << jstr(_chip) << ",\"rx_state\":" << jstr(_reopen_req.load() ? "error" : wsdr::rx_state_name(rs.state))
+    << ",\"rx_error\":" << jstr(_reopen_req.load() ? _reopen_why : rs.error) << ",\"last_fault\":" << jstr(rs.last_fault)
     << ",\"mode\":\"" << modes[static_cast<int>(_mode)] << "\",\"freq_hz\":" << _req_hz
     << ",\"watch_hz\":" << _watch_hz << ",\"fs\":" << rs.fs << ",\"banks\":" << _banks.load() << ",\"bytes\":" << _bytes.load()
     << ",\"dropped\":" << _dropped.load() << ",\"decode_dropped\":" << _ddropped.load()

@@ -54,6 +54,11 @@ else
   grep -q "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h"
   echo "taken from $TGZ"
 fi
+# Play RX's wifi-sdr patches newer than that release package (0004 on), put on once (each leaves a mark)
+if ! grep -qs "void reprogram()" "$K/third_party/wifi-sdr/src/receiver.h"; then
+  echo "  patches/wifi-sdr-0004-reprogram.patch"
+  (cd "$K/third_party/wifi-sdr" && patch -p1 --forward --no-backup-if-mismatch < "../../../../patches/wifi-sdr-0004-reprogram.patch")
+fi
 
 step "4/6 libusb with WinUSB RAW_IO (for 40 MS/s)"
 OUT=/opt/arx-libusb

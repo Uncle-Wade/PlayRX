@@ -71,8 +71,17 @@ fi
 [ -f "$K/native/CMakeLists.txt" ] ||
   die "third_party/kepyur is missing: use the playrx-source-<version>.tar.gz from Releases, or git clone this repository"
 
+# Play RX's wifi-sdr patches newer than that release package (wifi-sdr-0004 on): put on once, by a mark each leaves
+wsdr_newer() {
+  if ! grep -qs "void reprogram()" "$K/third_party/wifi-sdr/src/receiver.h"; then
+    echo "   patches/wifi-sdr-0004-reprogram.patch"
+    (cd "$K/third_party/wifi-sdr" && patch -p1 --forward --no-backup-if-mismatch < "../../../../patches/wifi-sdr-0004-reprogram.patch") ||
+      die "patches/wifi-sdr-0004-reprogram.patch does not apply"
+  fi
+}
 if grep -qs "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h" && [ -f "$K/third_party/libusb/configure.ac" ]; then
   echo "   wifi-sdr, devourer, libusb: in place"
+  wsdr_newer
   exit 0
 fi
 mkdir -p build
@@ -96,3 +105,4 @@ grep -rlI $'\r' "$K/third_party/wifi-sdr" "$K/third_party/libusb" | while IFS= r
 done
 grep -qs "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h" || die "$TGZ does not have Play RX's wifi-sdr"
 echo "   wifi-sdr, devourer, libusb: taken from $TGZ"
+wsdr_newer

@@ -143,7 +143,12 @@ void Receiver::set_state(RxState s, const std::string &err) {
   _st.error = err;
 }
 
+namespace {
+std::atomic<bool> g_sim_deaf_cured{false};  // a deaf spell ended (PLAYRX_SIM_DEAF)
+}
+
 void Receiver::open(uint16_t pid, const RxSettings &initial, int bus, const std::string &port, int) {
+  g_sim_deaf_cured = true;  // (a deaf spell ends when the adapter is opened again)
   auto &S = arx::sim::st();
   {
     std::lock_guard<std::mutex> l(S.m);
@@ -203,6 +208,13 @@ void Receiver::set(const RxSettings &s) {
                          a.rate_sel == b.rate_sel && a.wide == b.wide && a.allow_gapped == b.allow_gapped;
   _set = s;
   if (!gain_only) _restart = true;
+}
+
+// Play RX (wifi-sdr-0004): the radio set up again. In the simulator it also ends a deaf spell (PLAYRX_SIM_DEAF),
+// unless PLAYRX_SIM_DEAF_STUBBORN is set: then only opening the adapter again does.
+void Receiver::reprogram() {
+  if (!std::getenv("PLAYRX_SIM_DEAF_STUBBORN")) g_sim_deaf_cured = true;
+  _restart = true;
 }
 
 RxSettings Receiver::settings() const {
@@ -342,6 +354,17 @@ void Receiver::worker() {
       const int x = std::max(-2048, std::min(2047, static_cast<int>(std::lround(v))));
       return static_cast<uint64_t>(x & 0xFFF);
     };
+    // PLAYRX_SIM_DEAF=S: from S seconds in, both paths deaf (a standing level, almost nothing moving, as the 8812BU
+    // gave in flight) until Receiver::reprogram(); then again S seconds later
+    // (by the clock: it lasts through stream restarts, as on the adapter)
+    static const double deaf_at = std::getenv("PLAYRX_SIM_DEAF") ? std::atof(std::getenv("PLAYRX_SIM_DEAF")) : 0;
+    static double deaf_from = -1;
+    static bool deaf_now = false;
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (deaf_from < 0) deaf_from = wall + deaf_at;
+    if (deaf_at > 0 && g_sim_deaf_cured.exchange(false) && deaf_now) deaf_now = false, deaf_from = wall + deaf_at;
+    if (deaf_at > 0 && !deaf_now && wall >= deaf_from) deaf_now = true;
+    const bool deaf = deaf_now;
     if (two) {
       const double tb = static_cast<double>(seq) * N / m.fs;
       // both video antennas rise ~10 dB as the quad passes the gate (so timing on Best of A/B still works)
@@ -353,7 +376,8 @@ void Receiver::worker() {
         const float nc = noise[np] * noise_scale, nd = noise[np + 1] * noise_scale;
         np = (np + 2) & (noise.size() - 1);  // B's noise its own, not A's of the next sample (a false lag of 1)
         const std::complex<float> xa = acc[i] * ha, xb = acc[i] * hb;
-        const uint64_t w = q12(xa.real() + na) | (q12(xa.imag() + nb) << 12) | (q12(xb.real() + nc) << 24) | (q12(xb.imag() + nd) << 36);
+        uint64_t w = q12(xa.real() + na) | (q12(xa.imag() + nb) << 12) | (q12(xb.real() + nc) << 24) | (q12(xb.imag() + nd) << 36);
+        if (deaf) w = q12(18.f + (i & 3)) | (q12(-7.f) << 12) | (q12(-14.f + (i & 1)) << 24) | (q12(9.f) << 36);  // DC, ~no noise
         std::memcpy(bank.data() + 8 * i, &w, 8);
       }
     } else
