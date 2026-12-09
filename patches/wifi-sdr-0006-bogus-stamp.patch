@@ -1,0 +1,56 @@
+diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -40,6 +40,12 @@
+ // unevenly. kBankSend5: how long a whole bank takes to go out at USB 3, part 0's start to the trailer (a Pixel 8 Pro
+ // at 40 MS/s: 168..181 us for 90 % of banks, median 173).
+ constexpr int32_t kPartMargin5 = 100; // 20 us
++// Play RX (wifi-sdr-0006): a trailer's stamp further than this from when its bank was due is not a time. Twice on an
++// 8812BU at 40 MS/s (Play RX 0.9.4, Windows) bank 8 of a run read "part 1 started 429280460 us after due": 2^31 ticks
++// of the 5 MHz clock, less ~1 M. Taken as lateness it ended the run, which with the restarts before it gave up the
++// receiver and cost ~1 s of picture while the adapter was opened again. Such a bank is dropped (0.2 ms), outside the
++// burst rule: the host was not late.
++constexpr int32_t kStampSane5 = 5 * 1000000; // 1 s
+ constexpr int32_t kBankSend5 = 825;   // 165 us
+ 
+ size_t chunk_off(int k) { return Stream8822b::kPrefix + static_cast<size_t>(k) * Stream8822b::kChunk; }
+@@ -514,12 +520,26 @@
+           // first byte: that dropped every bank of a host whose banks take a little longer to go out (an LG G7+ at
+           // 40 MS/s), though each of their parts was read out ahead of the ADC.
+           std::string late_why;
+-          for (int k = 0; k < 4 && late_why.empty(); k++) {
++          bool bogus = end5 > kStampSane5 || end5 < -kStampSane5;  // (Play RX: see kStampSane5)
++          for (int k = 0; k < 4 && !bogus; k++) {
++            const int32_t at5 = static_cast<int32_t>((k == 0 ? ts.start5 : ts.taken5[k - 1]) - ts.target5);
++            bogus = at5 > kStampSane5 || at5 < -kStampSane5;
++          }
++          if (bogus && !_c.gapped) {
++            if (st.bogus_stamps++ < 8 || st.bogus_stamps % 100 == 0)
++              std::fprintf(stderr, "stream: bank %u: a trailer stamp that is not a time (start %+d, end %+d, parts %+d %+d %+d"
++                                   " ticks from due), dropped (%u this run)\n", seq,
++                           static_cast<int32_t>(ts.start5 - ts.target5), end5,
++                           static_cast<int32_t>(ts.taken5[0] - ts.target5), static_cast<int32_t>(ts.taken5[1] - ts.target5),
++                           static_cast<int32_t>(ts.taken5[2] - ts.target5), st.bogus_stamps);
++            late_skip = true;
++          }
++          for (int k = 0; k < 4 && late_why.empty() && !bogus; k++) {
+             const int32_t at5 = static_cast<int32_t>((k == 0 ? ts.start5 : ts.taken5[k - 1]) - ts.target5);
+             if (at5 > adc_back5(chunk_off(k) - 24) - kPartMargin5)
+               late_why = "part " + std::to_string(k) + " started " + std::to_string(at5 / 5) + " us after due";
+           }
+-          if (late_why.empty() && end5 > adc_back5(kBankBytes) - kPartMargin5)
++          if (late_why.empty() && !bogus && end5 > adc_back5(kBankBytes) - kPartMargin5)
+             late_why = "ended " + std::to_string(static_cast<int>(bi.end_us)) + " us after due";
+           if (!_c.gapped && !late_why.empty()) { // gapped: the LA is stopped while a bank ships
+             // AnalogRX: behind a USB hub the first bank of a run ships ~190 us late every time (the hub's
+diff -ru a/src/stream88xx.h b/src/stream88xx.h
+--- a/src/stream88xx.h
++++ b/src/stream88xx.h
+@@ -72,6 +72,7 @@
+   unsigned start_retries = 0; // starts repeated because the first packet never came (issue #2)
+   unsigned start_late_skips = 0; // AnalogRX: late banks dropped at the start of a run (behind a USB hub)
+   unsigned mid_drops = 0;        // Play League: banks dropped mid-run (shipped late / overrun) instead of a restart
++  unsigned bogus_stamps = 0;     // Play RX (wifi-sdr-0006): banks dropped for a trailer stamp that is not a time
+   double late_max_us = 0, ship_max_us = 0, end_max_us = 0;
+   double wall_s = 0;
+   std::string error;       // empty unless the stream stopped on a fault
