@@ -2792,8 +2792,9 @@ bool api(const std::string &method, const std::string &full, const std::string &
 #ifdef _WIN32
       const std::string d = g_dvr.folder();
       std::error_code ec;
-      std::filesystem::create_directories(std::filesystem::u8path(d), ec);
-      ShellExecuteW(nullptr, L"open", std::filesystem::u8path(d).wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      const std::filesystem::path dp(std::u8string(d.begin(), d.end()));  // (UTF-8; u8path is deprecated in C++20)
+      std::filesystem::create_directories(dp, ec);
+      ShellExecuteW(nullptr, L"open", dp.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 #endif
       out = "{}";
     };
