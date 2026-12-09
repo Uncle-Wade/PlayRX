@@ -769,10 +769,11 @@ views.settings = (el, arg) => {
         <div class="setting-d">Each adapter tunes to one side of its pilot's channel (3 to 5 MHz at 20 MS/s, 5 to 7 at 40). Its chip
         filters out whatever sits at the very centre of its tuning, and on the channel itself that is the picture's black
         level: the result is stripes at the left edge and faint ghost outlines (Blind spot repair, below, undoes them);
-        the chip also has a little extra noise there. On (recommended at 40 MS/s) keeps the picture clear of both. At
-        20 MS/s with Blind spot repair on, Off gives the clean full-colour picture on channels that sit on the
-        adapter's 5 MHz tuning steps (R2, R7 and all of bands A, E and Fatshark), where On tunes 5 MHz to the side and
-        the 20 MHz filter trims the brightest colours slightly. Retunes every receiver
+        the chip also has a little extra noise there. On (recommended) keeps the picture clear of both at 40 MS/s. At
+        20 MS/s with Blind spot repair on, On tunes to the adapter's 5 MHz tuning step nearest the channel, as fpvDROID
+        does (on the channel itself for R2, R7 and all of bands A, E and Fatshark; at most 2.5 MHz to the side for the
+        rest) and lets the repair take the centre: full colour, where 5 MHz to the side the 20 MHz filter trims the
+        brightest colours. With Blind spot repair off it tunes 5 MHz to the side as before. Retunes every receiver
         straight away.</div></div>
         <input type="checkbox" class="switch" data-s="offset_tune"></div>
       <div class="setting"><div><div class="setting-t">Blind spot repair <span class="pill pill-warn">New</span></div>

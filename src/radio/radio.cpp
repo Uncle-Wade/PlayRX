@@ -242,11 +242,17 @@ void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, doub
 // At 20 MS/s the stream is the adapter's 20 MHz filter's (wifi-sdr-0005): a carrier 5 MHz off the centre (a channel
 // on the 5 MHz grid: the only other choice is the centre, the DC point) has its brightest colours trimmed slightly
 // (75 % bars in the simulator through fpvDROID's model of the filter: yellow 82 % of its colour, cyan 92 %, the rest
-// 96-100 %), against ~2 dB less noise than the folded stream before it (fpvDROID #60, on air). Kept beside the
-// channel: on it, without fpvDROID's blind spot repair, the chip's DC filter leaves edge stripes.
-static double offset_centre(double hz, double fs) {
+// 96-100 %), against ~2 dB less noise than the folded stream before it (fpvDROID #60, on air). On an 8812BU's own
+// capture at 20 MS/s (Play RX, 2026-12-05, 5880 MHz tuned 5 MHz beside) the carrier swung 3.0 to 7.5 MHz from the
+// centre: white's upper colour sideband (+3.58 MHz) at ~11 MHz, past the stream's edge.
+// So at 20 MS/s with blind spot repair wanted (repair_on), fpvDROID's rule (its Radio::offset_centre): the grid point
+// nearest the pilot, on the channel itself for R2, R7 and bands A, E and Fatshark, at most 2.5 MHz beside for the
+// rest; the repair undoes the chip's DC filter there (blind_spot_repair.h). Without the repair, beside as before: on
+// the channel the DC filter leaves edge stripes.
+static double offset_centre(double hz, double fs, bool repair_on) {
   const double aim = fs >= 40e6 ? 6e6 : 4e6;
   const double c0 = std::round(hz / 5e6) * 5e6;
+  if (fs < 40e6 && repair_on) return c0;
   double best = c0, err = 1e18;
   for (int k = -3; k <= 3; k++) {
     const double c = c0 + k * 5e6, e = std::fabs(std::fabs(hz - c) - aim);
@@ -276,9 +282,13 @@ void Radio::tune(double hz, int rate_sel, bool watching, bool hdz) {
   {
     std::lock_guard<std::mutex> l(_m);
     // HDZero fills 23.4 MHz of the 40: it stays in the middle (its decoder takes the chip's small DC offset)
-    s.centre = watching && _offset && !hdz ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel)) : 0;
+    s.centre = watching && _offset && !hdz ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel), _repair.wanted()) : 0;
   }
-  if (s.centre > 0) KP_LOGI("radio: hardware centre %.0f MHz (pilot %+.1f MHz beside it, off the DC point)", s.centre / 1e6, (hz - s.centre) / 1e6);
+  if (s.centre > 0 && std::fabs(hz - s.centre) < 3e6)
+    KP_LOGI("radio: hardware centre %.0f MHz (pilot %+.1f MHz from it: on the 5 MHz grid, blind spot repair takes the DC "
+            "point)", s.centre / 1e6, (hz - s.centre) / 1e6);
+  else if (s.centre > 0)
+    KP_LOGI("radio: hardware centre %.0f MHz (pilot %+.1f MHz beside it, off the DC point)", s.centre / 1e6, (hz - s.centre) / 1e6);
   s.rate_sel = rate_sel;
   s.wide = true;
   s.allow_gapped = rate_sel == 0;  // 80 MS/s only gapped (timing only: a wide view of several channels)

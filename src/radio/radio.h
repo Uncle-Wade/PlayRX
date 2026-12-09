@@ -82,7 +82,8 @@ public:
   bool set_offset_tuning(bool on);
   // Settings > Receivers > Blind spot repair (fpvDROID): the adapter's DC filter undone where the chip's DC point is
   // near the carrier (blind_spot_repair.h). Takes effect with the next samples.
-  void set_blind_spot_repair(bool on) { _repair.set_wanted(on); }
+  // True: a change. At 20 MS/s the tuning beside the channel follows it (offset_centre), so the caller retunes.
+  bool set_blind_spot_repair(bool on) { return _repair.set_wanted(on); }
   // Settings > Receivers > 20 MHz receive filter (wifi-sdr-0005/0007): at 20 MS/s the adapter's BW20 filter, so
   // nothing 10-20 MHz from the centre folds into the stream. A change restarts the stream.
   void set_filter20(bool on);

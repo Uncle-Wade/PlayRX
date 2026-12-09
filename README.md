@@ -35,6 +35,12 @@ This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's di
   and restarts the stream; and the adapter sends each bank 4 µs after the ADC is done with it instead of 20, so a
   slow USB link no longer hands over samples from two banks before. The log's status line counts those as `stale`.
   If a PC's USB driver won't take 768 transfers, the adapter goes back to 256 by itself.
+- **Full colour at 20 MS/s** (fpvDROID's tuning rule): with Blind spot repair on, *Tune beside the channel* at 20 MS/s
+  tunes to the 5 MHz step nearest the channel (on the channel itself for R2, R7 and bands A, E and Fatshark) and
+  lets the repair take the chip's DC point, instead of 5 MHz to the side, where the 20 MS/s stream's edge cut the
+  brightest colours' upper sideband (measured on a real 8812BU capture: the carrier swung to 7.5 MHz from the centre).
+  With the repair off it tunes beside as before. `tools/rf-lab/` has the measurements behind this and behind the
+  ideas that were tried and not shipped (a multipath equalizer, a threshold-extension discriminator, auto gain).
 - **The low latency window has the feed to itself:** the main window stops drawing that feed meanwhile (no CPU spent
   on the same picture twice).
 - **A log file:** `%APPDATA%\Play RX\log.txt` (the last run's in `log.prev.txt`), every line timed, with both

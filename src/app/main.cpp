@@ -1999,7 +1999,8 @@ void feed_timing() {
     }
     if (!timed) r.set_diversity(g_settings.diversity);  // Settings -> Diversity (takes effect at once)
     if (r.set_offset_tuning(g_settings.offset_tune)) tune_slot(i);  // Settings -> Tune beside the channel: retune
-    r.set_blind_spot_repair(g_settings.blind_spot);  // (takes effect with the next samples)
+    // (takes effect with the next samples; at 20 MS/s the tuning beside the channel follows it: retune)
+    if (r.set_blind_spot_repair(g_settings.blind_spot) && g_settings.offset_tune && g_settings.msps == 20) tune_slot(i);
     r.set_filter20(g_settings.filter20);             // (a change restarts the stream)
     // gate settings changed (on the tuning view): apply the gain
     const uint64_t v = g_timing.config_version(i);

@@ -37,7 +37,9 @@ public:
 
   // ---- any thread
   // The setting (on, unless a phone short of processing does without), and the debug switch.
-  void set_wanted(bool on) { _wanted.store(on, std::memory_order_relaxed); }
+  // Play RX: true when that is a change (the radio retunes: at 20 MS/s the tuning beside the channel follows it).
+  bool set_wanted(bool on) { return _wanted.exchange(on, std::memory_order_relaxed) != on; }
+  bool wanted() const { return _wanted.load(std::memory_order_relaxed); }
   void set_allowed(bool on) { _allowed.store(on, std::memory_order_relaxed); }
 
   // ---- the DSP thread
