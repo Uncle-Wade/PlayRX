@@ -41,7 +41,16 @@ int64_t now_ms() {
 namespace {
 constexpr double kFs = 40e6;
 constexpr double kEdge = 16.5e6;     // usable +- span at 40 MS/s (BW40 DFIR is flat to ~17 MHz)
-constexpr double kStep = 20e6;       // a hump up to ~13 MHz wide is fully inside some step's span
+constexpr double kStep = 20e6;
+// The bulk-IN transfers a watch at 40 MS/s on USB 3 keeps posted, where wifi-sdr posts 256 (fpvDROID #59). The stream
+// thread is kept from the processor now and then, for milliseconds at a time, and meanwhile the adapter fills what is
+// posted: 256 transfers hold 10.5 ms of a 40 MS/s stream, 768 hold 31.5. With nothing left to fill, the chip's packet
+// engine wedges or the bank is late, and banks are lost (fpvDROID, a Pixel 8 Pro: 18 a minute with 768 against 183;
+// Play RX's own help says many Windows PCs drop out about once a second at 40 MS/s). What it costs: a bank that
+// waited comes that much later, where before it did not come at all; and every start of the stream posts them all
+// (29 ms against 10), so a scan's steps, each a new start, keep wifi-sdr's number, as does 20 MS/s (256 hold 21 ms).
+// WSDR_URB_DEPTH still sets the number instead, for every stream.
+constexpr int kWatchDepth40 = 768;       // a hump up to ~13 MHz wide is fully inside some step's span
 constexpr double kCapture = 0.09;    // s of IQ per scan step (60 ms acquisition + ~300 lines)
 constexpr double kPsdSpan = 0.012;   // s of it for the spectrum
 constexpr int kSettleBanks = 40;     // ~8 ms after a retune (chip AGC)
@@ -274,6 +283,7 @@ void Radio::tune(double hz, int rate_sel, bool watching, bool hdz) {
   s.wide = true;
   s.allow_gapped = rate_sel == 0;  // 80 MS/s only gapped (timing only: a wide view of several channels)
   s.filter20 = _filter20.load();   // (wifi-sdr-0007: the 20 MHz receive filter at 20 MS/s)
+  s.depth = watching && rate_sel == 1 && _superspeed ? kWatchDepth40 : 0;  // (wifi-sdr-0008: 0 is wifi-sdr's own)
   {
     std::lock_guard<std::mutex> l(_m);
     s.agc = _gain_db < 0;
@@ -526,10 +536,12 @@ void Radio::dsp_loop() {
                 _hgain_status, _hlevel_rms);
       else if (_status_ticks % 5 == 0 && _mode == Mode::Watch)
         KP_LOGI("status: watch %.1f MHz, cpu demod %.0f%% decode %.0f%%, dropped usb %llu decode %llu, restarts %llu, "
-                "%s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, gaps bridged %llu dropped %llu, "
+                "stale %llu, %s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, gaps bridged %llu dropped %llu, "
                 "upside down %llu, level A %.1f B %.1f dBFS (moving A %.1f B %.1f, standing A %.1f B %.1f)%s", _watch_hz / 1e6, _load * 100, _dload * 100,
                 (unsigned long long)_dropped.load(), (unsigned long long)_ddropped.load(),
-                (unsigned long long)(_rx ? _rx->status().restarts : 0), _vstats.std_name,
+                (unsigned long long)(_rx ? _rx->status().restarts : 0),
+                (unsigned long long)(_rx ? _rx->status().stale : 0),  // (banks with samples the ADC never wrote: wifi-sdr-0008)
+                _vstats.std_name,
                 _vstats.colour ? "colour" : "grey", _vstats.lock_recent, _fps,
                 (unsigned long long)_vstats.acquisitions, (unsigned long long)_vstats.losses,
                 (unsigned long long)_vstats.rephases, (unsigned long long)_vstats.gaps_filled,
@@ -1478,7 +1490,7 @@ std::string Radio::status_json() {
     << ",\"mode\":\"" << modes[static_cast<int>(_mode)] << "\",\"freq_hz\":" << _req_hz
     << ",\"watch_hz\":" << _watch_hz << ",\"fs\":" << rs.fs << ",\"banks\":" << _banks.load() << ",\"bytes\":" << _bytes.load()
     << ",\"dropped\":" << _dropped.load() << ",\"decode_dropped\":" << _ddropped.load()
-    << ",\"restarts\":" << rs.restarts << ",\"rx_banks\":" << rs.banks << ",\"unwedged\":" << rs.unwedged
+    << ",\"restarts\":" << rs.restarts << ",\"rx_banks\":" << rs.banks << ",\"unwedged\":" << rs.unwedged << ",\"stale\":" << rs.stale
     << ",\"mid_drops\":" << rs.mid_drops << ",\"start_drops\":" << rs.start_late_skips
     << ",\"start_retries\":" << rs.start_retries << ",\"gapped\":" << (rs.gapped ? "true" : "false") << ",\"dsp_load\":" << _load << ",\"decode_load\":" << _dload;
   if (_mode == Mode::Scan) o << ",\"scan_step\":" << _step << ",\"scan_steps\":" << _plan.size();

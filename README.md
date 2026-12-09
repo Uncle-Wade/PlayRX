@@ -29,6 +29,12 @@ This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's di
 - **Blind spot repair** (fpvDROID's): the adapter's own filter at the centre of its tuning is undone, so a channel
   near that centre has no edge stripes or ghosting; Settings > Receivers, on by default. The 20 MHz filter has a
   toggle there too.
+- **Fewer 40 MS/s restarts on a PC that pauses** (fpvDROID [#58](https://github.com/Auburn/fpvDROID/pull/58),
+  [#59](https://github.com/Auburn/fpvDROID/pull/59)): a watch at 40 MS/s on USB 3 keeps 768 USB transfers waiting
+  instead of 256 (31.5 ms of samples against 10.5), so a Windows pause of 10 to 30 ms no longer runs the adapter dry
+  and restarts the stream; and the adapter sends each bank 4 µs after the ADC is done with it instead of 20, so a
+  slow USB link no longer hands over samples from two banks before. The log's status line counts those as `stale`.
+  If a PC's USB driver won't take 768 transfers, the adapter goes back to 256 by itself.
 - **The low latency window has the feed to itself:** the main window stops drawing that feed meanwhile (no CPU spent
   on the same picture twice).
 - **A log file:** `%APPDATA%\Play RX\log.txt` (the last run's in `log.prev.txt`), every line timed, with both
