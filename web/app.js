@@ -1,6 +1,10 @@
 // AnalogRX app: shell (race bar, navigation) and views. Talks to the engine over the JSON API.
 import {$, $$, esc, get, post, toast, ask, copy, fit, cssVar, every, video, multiSelect, events} from './arx.js';
 
+// While the low latency window shows a feed, this window doesn't draw that feed too (no JPEG made for it, no
+// decoding and drawing here): the same picture twice is CPU for nothing. false: it shows in both, as before.
+const LOWLAT_HIDES_HERE = true;
+
 // ---------------------------------------------------------------- shared state
 const S = {state: null, race: null, channels: [], settings: {bands: ['R']}};
 const BANDS = [
@@ -316,11 +320,14 @@ views.live = (el, arg) => {
     $('#live-sub', el).textContent = slots.length ? `${slots.length} ${isRx() ? 'feed' : 'pilot'}${slots.length > 1 ? 's' : ''}` : '';
     const want = new Set(slots.map(s => s.slot));
     for (const [n, t] of tiles) if (!want.has(n)) { t.remove(); tiles.delete(n); }
-    const key = [...want].join(',');
+    // the feed in the low latency window: not streamed here (LOWLAT_HIDES_HERE)
+    const away = LOWLAT_HIDES_HERE ? S.state?.lowlat?.slot || 0 : 0;
+    const pics = [...want].filter(n => n !== away);
+    const key = pics.join(',');
     if (key !== streamKey) {
       stream?.close();
       streamKey = key;
-      stream = key ? video([...want], n => tiles.get(n)?.querySelector('canvas')) : null;
+      stream = key ? video(pics, n => tiles.get(n)?.querySelector('canvas')) : null;
     }
     for (const s of slots) {
       let t = tiles.get(s.slot);
@@ -365,7 +372,11 @@ views.live = (el, arg) => {
       // not locked, but pictures still arriving (a weak or breaking-up signal): don't cover them with "NO SIGNAL"
       const pics = performance.now() - Number(t.querySelector('canvas').dataset.at || -1e9) < 1500;
       const weak = s.state === 'no_signal' && pics;
-      t.querySelector('.tile-msg').textContent = weak ? '' : msg;
+      const isAway = s.slot === away;
+      const cv = t.querySelector('canvas');
+      if (isAway && !cv.dataset.away) { cv.dataset.away = '1'; cv.getContext('2d')?.clearRect(0, 0, cv.width, cv.height); delete cv.dataset.at; }
+      else if (!isAway && cv.dataset.away) delete cv.dataset.away;
+      t.querySelector('.tile-msg').textContent = isAway ? 'IN THE LOW LATENCY WINDOW' : weak ? '' : msg;
       const r = raceOf(s.slot);
       const llPill = S.state?.lowlat?.slot === s.slot ? ' <span class="pill pill-accent plain" title="Also in the low latency window">LOW LATENCY</span>' : '';
       const busy = s.busy > 0 ? ' <span class="pill pill-warn" title="The PC can\'t keep up with decoding every picture just now (on battery, hot, or busy): it draws fewer instead of losing pieces of the signal, and goes back to 60 once it keeps up. Settings → Picture → Keep up on a busy PC">PC busy</span>' : '';

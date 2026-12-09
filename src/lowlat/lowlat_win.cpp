@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 #include "log.h"
 #include "mmcss.h"
@@ -49,7 +50,23 @@ V vs(uint id : SV_VertexID) {
   return o;
 }
 float4 ps(V i) : SV_Target { return float4(pic.Sample(smp, i.uv).rgb, 1); }
+// the record button, drawn in its own viewport: a white ring round a red dot; recording, a solid red dot in the ring
+float4 btn(float2 uv, bool on) {
+  float r = length(uv * 2 - 1);
+  if (r > 1) discard;
+  if (r > 0.84) return float4(1, 1, 1, 1);
+  if (r < (on ? 0.84 : 0.56)) return float4(0.9, 0.08, 0.08, 1);
+  discard;
+  return float4(0, 0, 0, 1);
+}
+float4 ps_idle(V i) : SV_Target { return btn(i.uv, false); }
+float4 ps_rec(V i) : SV_Target { return btn(i.uv, true); }
 )";
+
+// The record button: how long it stays after the mouse last moved, and its size (a share of the window's height,
+// with a floor) and margin, in pixels.
+constexpr int kBtnShowMs = 3000;
+int btn_size(LONG h) { return std::max<int>(36, static_cast<int>(h / 18)); }
 
 constexpr wchar_t kClass[] = L"PlayLowLatency";
 
@@ -73,7 +90,15 @@ void edge_interp(uint8_t *dst, const uint8_t *p, const uint8_t *q, int W) {
 // the window procedure's state (one window per thread)
 struct Win {
   bool resized = false, closed = false, toggle_fs = false, leave_fs = false;
+  bool record = false;     // R, or a click on the record button
+  bool moved = false;      // the mouse moved (the record button shows)
+  RECT btn{};              // where the record button is drawn (empty: not shown)
 };
+
+bool in_btn(const Win *w, LPARAM lp) {
+  const POINT p{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+  return w && w->btn.right > w->btn.left && PtInRect(&w->btn, p);
+}
 
 LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   Win *w = reinterpret_cast<Win *>(GetWindowLongPtrW(h, GWLP_USERDATA));
@@ -81,8 +106,15 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_SIZE:
       if (w) w->resized = true;
       return 0;
-    case WM_LBUTTONDBLCLK:
-      if (w) w->toggle_fs = true;
+    case WM_MOUSEMOVE:
+      if (w) w->moved = true;
+      return 0;
+    case WM_LBUTTONDOWN:
+      if (in_btn(w, lp)) w->record = true;
+      return 0;
+    case WM_LBUTTONDBLCLK:  // (the second click of a double-click on the button is another press of it)
+      if (in_btn(w, lp)) w->record = true;
+      else if (w) w->toggle_fs = true;
       return 0;
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
@@ -92,6 +124,10 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
       }
       if (w && wp == VK_ESCAPE) {
         w->leave_fs = true;
+        return 0;
+      }
+      if (w && wp == 'R' && !(lp & (1 << 30))) {  // not the key's auto-repeat
+        w->record = true;
         return 0;
       }
       break;
@@ -231,7 +267,7 @@ void LowLatWindow::run() {
   IDXGISwapChain1 *sc = nullptr;
   ID3D11RenderTargetView *rtv = nullptr;
   ID3D11VertexShader *vs = nullptr;
-  ID3D11PixelShader *ps = nullptr;
+  ID3D11PixelShader *ps = nullptr, *ps_idle = nullptr, *ps_rec = nullptr;
   ID3D11SamplerState *smp = nullptr;
   ID3D11Texture2D *tex = nullptr;
   ID3D11ShaderResourceView *srv = nullptr;
@@ -298,6 +334,13 @@ void LowLatWindow::run() {
     release(err);
     if (bv) dev->CreateVertexShader(bv->GetBufferPointer(), bv->GetBufferSize(), nullptr, &vs);
     if (bp) dev->CreatePixelShader(bp->GetBufferPointer(), bp->GetBufferSize(), nullptr, &ps);
+    for (auto [name, out] : {std::pair<const char *, ID3D11PixelShader **>{"ps_idle", &ps_idle}, {"ps_rec", &ps_rec}}) {
+      ID3DBlob *b = nullptr;
+      compile(kShader, sizeof(kShader) - 1, "lowlat", nullptr, nullptr, name, "ps_4_0", 0, 0, &b, &err);
+      release(err);
+      if (b) dev->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, out);
+      release(b);
+    }
     release(bv);
     release(bp);
     if (!vs || !ps) return fail("could not compile the shaders"), false;
@@ -316,6 +359,7 @@ void LowLatWindow::run() {
       release(bb);
     }
   };
+  bool cursor = true;  // full screen hides the mouse pointer, and shows it while the record button is up
   auto set_fullscreen = [&](bool on) {
     if (on == fullscreen) return;
     fullscreen = on;
@@ -327,12 +371,12 @@ void LowLatWindow::run() {
       SetWindowLongPtrW(hwnd, GWL_STYLE, (saved_style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
       SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
                    mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
-      ShowCursor(FALSE);
+      if (cursor) ShowCursor(FALSE), cursor = false;
     } else {
       SetWindowLongPtrW(hwnd, GWL_STYLE, saved_style);
       SetWindowPos(hwnd, nullptr, saved.left, saved.top, saved.right - saved.left, saved.bottom - saved.top,
                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOOWNERZORDER);
-      ShowCursor(TRUE);
+      if (!cursor) ShowCursor(TRUE), cursor = true;
     }
     win.resized = true;
   };
@@ -357,6 +401,7 @@ void LowLatWindow::run() {
   std::vector<Job> jobs;
   std::vector<uint8_t> work, frame;  // the lines copied out; the picture (window thread only)
   bool first = true, blanked = false;
+  auto moved_at = clk::now() - std::chrono::hours(1);  // the mouse last moved (the record button)
   while (ok && !_quit && !win.closed) {
     // window messages, then wait for lines (or a message, or 100 ms)
     MSG msg;
@@ -366,6 +411,10 @@ void LowLatWindow::run() {
     }
     if (win.toggle_fs) win.toggle_fs = false, set_fullscreen(!fullscreen);
     if (win.leave_fs) win.leave_fs = false, set_fullscreen(false);
+    if (win.record) win.record = false, _rec_req = true, moved_at = clk::now();
+    if (win.moved) win.moved = false, moved_at = clk::now();
+    const bool btn_up = clk::now() - moved_at < std::chrono::milliseconds(kBtnShowMs);
+    if (fullscreen && btn_up != cursor) ShowCursor(btn_up ? TRUE : FALSE), cursor = btn_up;
     if (win.closed || _quit) break;
     if (win.resized) {
       win.resized = false;
@@ -451,7 +500,7 @@ void LowLatWindow::run() {
       _pend_old = 0;
       if (_title_dirty) {
         _title_dirty = false;
-        SetWindowTextW(hwnd, wide(_title + "  —  low latency  ·  F11 / double-click: full screen").c_str());
+        SetWindowTextW(hwnd, wide(_title + "  —  low latency  ·  F11 / double-click: full screen  ·  R: record").c_str());
       }
     }
 
@@ -519,6 +568,21 @@ void LowLatWindow::run() {
         ctx->PSSetSamplers(0, 1, &smp);
         ctx->Draw(3, 0);
       }
+      // the record button, top right: while the mouse moves, and as a red dot while recording
+      const bool rec = _recording.load();
+      const bool show_btn = rec || clk::now() - moved_at < std::chrono::milliseconds(kBtnShowMs);
+      win.btn = RECT{};
+      if (show_btn && ps_idle && ps_rec) {
+        const int s = btn_size(cr.bottom), m = s / 2;
+        win.btn = RECT{cr.right - m - s, m, cr.right - m, m + s};
+        const D3D11_VIEWPORT vp{static_cast<float>(win.btn.left), static_cast<float>(win.btn.top), static_cast<float>(s), static_cast<float>(s), 0, 1};
+        ctx->RSSetViewports(1, &vp);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->IASetInputLayout(nullptr);
+        ctx->VSSetShader(vs, nullptr, 0);
+        ctx->PSSetShader(rec ? ps_rec : ps_idle, nullptr, 0);
+        ctx->Draw(3, 0);
+      }
       const HRESULT hr = sc->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
       if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         fail("the graphics device was lost: open low latency again");
@@ -551,12 +615,14 @@ void LowLatWindow::run() {
       t0 = now;
     }
   }
-  if (fullscreen) ShowCursor(TRUE);
+  if (!cursor) ShowCursor(TRUE);
   if (ctx) ctx->ClearState();
   release(srv);
   release(tex);
   release(smp);
   release(ps);
+  release(ps_idle);
+  release(ps_rec);
   release(vs);
   release(rtv);
   if (waitable) CloseHandle(waitable);

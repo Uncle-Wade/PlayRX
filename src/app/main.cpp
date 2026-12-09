@@ -1194,11 +1194,36 @@ kp::LineSink line_sink(std::shared_ptr<std::atomic<int>> to) {
 // every other radio normally; with "pause other feeds" the other radios idle (no demodulating or decoding: their
 // CPU to the low latency pilot) and go back to their channels when it ends.
 
+#ifdef _WIN32
+// Start recording slot n's picture (the DVR), named after its pilot and channel. False: err says why.
+bool dvr_start(int n, std::string &err) {
+  const Slot *sl = n >= 1 && n <= kMaxSlots ? g_app.slots[n].get() : nullptr;
+  if (!sl || !active(n)) return err = "no such feed", false;
+  const std::string ch = sl->ch().empty() ? num(sl->mhz, 0) + " MHz" : sl->ch();
+  arx::DvrOptions o;
+  o.hevc = g_settings.dvr_hevc, o.quality = g_settings.dvr_quality;
+  if (!g_dvr.start(n, sl->name + " " + ch, o, err)) return false;
+  KP_LOGI("dvr: pilot %d (%s) recording to %s", n, sl->name.c_str(), g_dvr.folder().c_str());
+  return true;
+}
+#endif
+
 bool g_solo_idled[kMaxSlots + 1] = {};
 void lowlat_tick() {
 #ifdef _WIN32
   const int L = g_lowlat.slot();
   g_lowlat.set_wide(L >= 1 && L <= kMaxSlots && g_wide[L].load());
+  // the low latency window's record button (or R there): recording of its pilot on or off
+  if (g_lowlat.take_record_request() && L >= 1 && L <= kMaxSlots) {
+    if (g_dvr.recording(L)) {
+      g_dvr.stop(L);
+      KP_LOGI("dvr: pilot %d stopped from the low latency window", L);
+    } else {
+      std::string err;
+      if (!dvr_start(L, err)) KP_LOGW("dvr: pilot %d could not start from the low latency window: %s", L, err.c_str());
+    }
+  }
+  g_lowlat.set_recording(L >= 1 && L <= kMaxSlots && g_dvr.recording(L));
   for (int i = 1; i <= kMaxSlots; i++) {
     Slot *s = g_app.slots[i].get();
     kp::Radio *r = s && s->rx.radio && !s->rx.opening && s->rx.radio->is_open() ? s->rx.radio.get() : nullptr;
@@ -2735,15 +2760,11 @@ bool api(const std::string &method, const std::string &full, const std::string &
       }
       if (jbool(body, "on")) {
         std::string err;
-        const std::string ch = sl->ch().empty() ? num(sl->mhz, 0) + " MHz" : sl->ch();
-        arx::DvrOptions o;
-        o.hevc = g_settings.dvr_hevc, o.quality = g_settings.dvr_quality;
-        if (!g_dvr.start(n, sl->name + " " + ch, o, err)) {
+        if (!dvr_start(n, err)) {
           status = "500 Internal Server Error";
           out = "{\"error\":" + q(err) + "}";
           return;
         }
-        KP_LOGI("dvr: pilot %d (%s) recording to %s", n, sl->name.c_str(), g_dvr.folder().c_str());
       } else {
         g_dvr.stop(n);
       }
