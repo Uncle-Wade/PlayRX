@@ -513,13 +513,14 @@ void Radio::dsp_loop() {
       else if (_status_ticks % 5 == 0 && _mode == Mode::Watch)
         KP_LOGI("status: watch %.1f MHz, cpu demod %.0f%% decode %.0f%%, dropped usb %llu decode %llu, restarts %llu, "
                 "%s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, gaps bridged %llu dropped %llu, "
-                "upside down %llu%s", _watch_hz / 1e6, _load * 100, _dload * 100,
+                "upside down %llu, level A %.1f B %.1f dBFS%s", _watch_hz / 1e6, _load * 100, _dload * 100,
                 (unsigned long long)_dropped.load(), (unsigned long long)_ddropped.load(),
                 (unsigned long long)(_rx ? _rx->status().restarts : 0), _vstats.std_name,
                 _vstats.colour ? "colour" : "grey", _vstats.lock_recent, _fps,
                 (unsigned long long)_vstats.acquisitions, (unsigned long long)_vstats.losses,
                 (unsigned long long)_vstats.rephases, (unsigned long long)_vstats.gaps_filled,
                 (unsigned long long)_vstats.vgaps, (unsigned long long)_vstats.upside_down,
+                _lvl_a_db.load(std::memory_order_relaxed), _lvl_b_db.load(std::memory_order_relaxed),
                 _auto_rate_now.load() == 1 ? ", behind: 30 fps" : _auto_rate_now.load() == 2 ? ", behind: 1 field in 4" : "");
     }
   }
@@ -731,6 +732,11 @@ void Radio::handle_watch(Bank &b) {
   double pa, pb;
   unpack_ab(b, comb, pa, pb);
   measure(b, pa, pb);
+  if (!_iq.empty()) {  // each antenna's level, for the status line (a fade, or the transmitter gone at once)
+    const auto dbfs = [&](double p) { return static_cast<float>(10 * std::log10(std::max(p / _iq.size(), 1e-3) / (2048.0 * 2048.0))); };
+    _lvl_a_db.store(dbfs(pa), std::memory_order_relaxed);
+    _lvl_b_db.store(dbfs(pb), std::memory_order_relaxed);
+  }
   if (div != _diversity_was) {
     _comb.reset(b.fs, div == kDivBest);
     _diversity_was = div;
