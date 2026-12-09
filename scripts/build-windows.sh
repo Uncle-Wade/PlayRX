@@ -54,11 +54,18 @@ else
   grep -q "set_usb3_recovery" "$K/third_party/wifi-sdr/src/receiver.h"
   echo "taken from $TGZ"
 fi
-# Play RX's wifi-sdr patches newer than that release package (0004 on), put on once (each leaves a mark)
-if ! grep -qs "void reprogram()" "$K/third_party/wifi-sdr/src/receiver.h"; then
+# Play RX's wifi-sdr patches newer than that release package (0004 on), put on once (each leaves a mark). The
+# package was made on Windows: its text files have Windows line ends (CR LF), so the patch is given them too.
+W="$K/third_party/wifi-sdr"
+if ! grep -qs "void reprogram()" "$W/src/receiver.h"; then
   echo "  patches/wifi-sdr-0004-reprogram.patch"
-  (cd "$K/third_party/wifi-sdr" && patch -p1 --forward --no-backup-if-mismatch < "../../../../patches/wifi-sdr-0004-reprogram.patch")
+  if grep -q $'\r' "$W/src/receiver.h"; then
+    sed 's/$/\r/' patches/wifi-sdr-0004-reprogram.patch | (cd "$W" && patch -p1 --binary --forward --no-backup-if-mismatch)
+  else
+    (cd "$W" && patch -p1 --forward --no-backup-if-mismatch < "$ROOT/patches/wifi-sdr-0004-reprogram.patch")
+  fi
 fi
+grep -q "void reprogram()" "$W/src/receiver.h"
 
 step "4/6 libusb with WinUSB RAW_IO (for 40 MS/s)"
 OUT=/opt/arx-libusb
