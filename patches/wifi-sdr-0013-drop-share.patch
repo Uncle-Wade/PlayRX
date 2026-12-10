@@ -1,0 +1,73 @@
+diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -6,6 +6,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <deque>
+ #include <optional>
+ #include <string>
+ #include <stdexcept>
+@@ -35,6 +36,10 @@
+ 
+ constexpr unsigned kStartRetries = 2;
+ constexpr uint32_t kStartGraceBanks = 4; // AnalogRX: late banks tolerated (dropped) at the start of a run
++// Play RX (wifi-sdr-0013, after snokvist/wifi-sdr f4baead): mid-run a bank is dropped, not the run ended, as long as
++// no more than a kDropShare-th of the banks of the last kDropWindowS (64 banks at least) are then dropped
++constexpr uint32_t kDropShare = 4;
++constexpr double kDropWindowS = 0.5;
+ 
+ // fpvDROID: the slack in a bank's deadlines (adc_back5 in run()), in fifths of a us. kPartMargin5: for a packet taken
+ // unevenly. kBankSend5: how long a whole bank takes to go out at USB 3, part 0's start to the trailer (a Pixel 8 Pro
+@@ -306,15 +311,23 @@
+     // bank. The bank is overrun either way - its trailer ends late ("deadline"), or the ADC overwrote a part's
+     // CPU-written descriptor before it shipped ("framing", right length, wrong descriptor) - and the stream
+     // carries on in step (the trailer's seq still checks), so drop just that bank, as at the start of a run.
+-    // Banks are timestamped on arrival, so a dropped one leaves no time shift. A burst (more than 4 drops within
+-    // 64 banks) still ends the run: that is not an occasional pause.
+-    uint32_t drop_burst = 0, last_drop = 0;
++    // Banks are timestamped on arrival, so a dropped one leaves no time shift.
++    // Play RX (wifi-sdr-0013, after snokvist/wifi-sdr f4baead): the run ends only when a drop would make more than a
++    // quarter of the banks of the last 0.5 s dropped (kDropShare, kDropWindowS; 2441 banks at 40 MS/s). Was: more
++    // than 4 drops within 64 banks (13 ms at 40 MS/s), which one Windows pause of a few ms tripped: on an 8812BU on
++    // Windows 8 restarts in a session (Play RX 0.9.5.0, 2026-12-09), each a ~55 ms hole. Upstream measured 0 restarts
++    // through host stalls of 12-30 ms at 40 MS/s and 23-50 ms at 20 MS/s with its rule.
++    const uint32_t drop_window = std::max<uint32_t>(64, static_cast<uint32_t>(kDropWindowS * 1e6 / period_us()));
++    std::deque<uint32_t> recent_drops; // the banks dropped within the window, oldest first
++    const auto drop_window_from = [&](uint32_t s) {
++      while (!recent_drops.empty() && s - recent_drops.front() >= drop_window)
++        recent_drops.pop_front();
++    };
+     const auto mid_drop = [&](uint32_t s, const std::string &why) {
+-      if (s - last_drop > 64)
+-        drop_burst = 0;
+-      last_drop = s;
+-      if (++drop_burst > 4)
++      drop_window_from(s);
++      if ((recent_drops.size() + 1) * kDropShare > drop_window)
+         return false;
++      recent_drops.push_back(s);
+       st.mid_drops++;
+       if (st.mid_drops <= 4 || st.mid_drops % 50 == 0)
+         std::fprintf(stderr, "stream: bank %u %s, dropped (%u this run)\n", s, why.c_str(), st.mid_drops);
+@@ -487,13 +500,15 @@
+           std::memcpy(&ts, pkt + 24 + kPrefix, sizeof ts);
+           if (ts.seq != seq) {
+             // fpvDROID: the onboard program skipped banks it was too late for, and counts them in the trailer: this is
+-            // the bank after them. Dropped banks to the caller, but not a burst: the stream is in step and on time
+-            // again, so the burst count starts afresh too (the pause that made the chip late has usually cost a
+-            // few short banks already, and the next marginal one would end the run).
++            // the bank after them. Dropped banks to the caller; the stream is in step and on time again.
++            // Play RX (wifi-sdr-0013): they count towards the drop share, as upstream's do, but do not end the run
++            // here (the next overrun decides): a host too slow for the rate for a quarter of the time still restarts.
+             const uint32_t jump = ts.seq - seq;
+             if (ts.skipped - st.skipped != jump || jump > 100000)
+               throw std::runtime_error("trailer seq " + std::to_string(ts.seq) + " != " + std::to_string(seq));
+-            drop_burst = 0;
++            drop_window_from(ts.seq);
++            for (uint32_t i = seq; i != ts.seq && recent_drops.size() * kDropShare <= drop_window; i++)
++              recent_drops.push_back(i);
+             for (uint32_t i = 0; i < jump; i++) {
+               st.mid_drops++;
+               if (_c.on_drop)

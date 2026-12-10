@@ -21,6 +21,7 @@
 
 #include "log.h"
 #include "mmcss.h"
+#include "watchdog.h"
 
 namespace arx {
 namespace {
@@ -167,6 +168,11 @@ void LowLatWindow::show(int n, const std::string &title) {
   }
   _running = true;
   _th = std::thread([this] { run(); });
+}
+
+int64_t LowLatWindow::stalled_ms() const {
+  const int64_t b = _beat.load();
+  return _running && b ? std::max<int64_t>(0, watchdog::mono_ms() - b) : 0;
 }
 
 void LowLatWindow::set_title(const std::string &title) {
@@ -363,6 +369,7 @@ void LowLatWindow::run() {
   auto set_fullscreen = [&](bool on) {
     if (on == fullscreen) return;
     fullscreen = on;
+    _fs = on;
     if (on) {
       GetWindowRect(hwnd, &saved);
       saved_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
@@ -403,6 +410,7 @@ void LowLatWindow::run() {
   bool first = true, blanked = false;
   auto moved_at = clk::now() - std::chrono::hours(1);  // the mouse last moved (the record button)
   while (ok && !_quit && !win.closed) {
+    _beat = watchdog::mono_ms();  // (the watchdog: this thread is alive)
     // window messages, then wait for lines (or a message, or 100 ms)
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -411,6 +419,7 @@ void LowLatWindow::run() {
     }
     if (win.toggle_fs) win.toggle_fs = false, set_fullscreen(!fullscreen);
     if (win.leave_fs) win.leave_fs = false, set_fullscreen(false);
+    if (_want_fs.exchange(false)) set_fullscreen(true);  // (a restart: the pilot was full screen)
     if (win.record) win.record = false, _rec_req = true, moved_at = clk::now();
     if (win.moved) win.moved = false, moved_at = clk::now();
     const bool btn_up = clk::now() - moved_at < std::chrono::milliseconds(kBtnShowMs);
@@ -633,6 +642,8 @@ void LowLatWindow::run() {
   DestroyWindow(hwnd);
   timeEndPeriod(1);
   if (win.closed || !ok) _slot = 0;  // the user closed it: the UI's button goes back to off
+  _fs = false;
+  _beat = 0;
   _running = false;
   KP_LOGI("low latency window: closed");
 }

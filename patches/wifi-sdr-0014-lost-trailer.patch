@@ -1,0 +1,88 @@
+diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -366,6 +366,7 @@
+       int b = _c.gapped ? 0 : static_cast<int>(seq & 1);
+       int part = 0;
+       bool late_skip = false;
++      bool lost_trailer = false; // Play RX (wifi-sdr-0014): this bank's trailer was lost; skipping to the next one
+       unsigned strays_here = 0; // fpvDROID: strays skipped while this bank was read
+       BankInfo bi;
+       bi.seq = seq;
+@@ -440,6 +441,23 @@
+         //    start. The bank cannot be completed and is dropped; the packet at K is the next one, whole. Cut so, a
+         //    bank's last data packet has the trailer straight after it instead, in one 15552-byte transfer.
+         // Before, only K = 8192 was put right, and each of the others cost a new start (2 to 10 a minute).
++        // Play RX (wifi-sdr-0014, after snokvist/wifi-sdr 3ef114e): a data part where the trailer belongs. An overrun
++        // lost the trailer (and maybe more), and which bank and part this is cannot be told, so data parts are skipped
++        // up to the next trailer, and every bank up to that trailer's is dropped, that one too (its parts may be
++        // another bank's; at the seq jump below). Was: a framing fault, a restart. Upstream, one trailer lost in 500
++        // at 40 MS/s: 60 restarts in 15 s before, 0 after, two banks dropped per loss.
++        if (part == 4 && d.len == static_cast<int>(24 + kChunk)) {
++          if (!lost_trailer) {
++            if (!(seq < kStartGraceBanks || late_skip || mid_drop(seq, "its trailer lost (a data part where it belongs)")))
++              throw std::runtime_error("framing: bank " + std::to_string(seq) + " part 4: a data part where the "
++                                       "trailer belongs, " + hex12(d.data));
++            lost_trailer = true;
++            late_skip = true;
++          }
++          stray(seq, part, d.data, d.len, strays_here); // (more than kMaxStrays in one bank still end the run)
++          rd.release();
++          continue;
++        }
+         bool trailer = part == 4;
+         const uint8_t *pkt = d.data;
+         int len = d.len;
+@@ -503,21 +521,40 @@
+             // the bank after them. Dropped banks to the caller; the stream is in step and on time again.
+             // Play RX (wifi-sdr-0013): they count towards the drop share, as upstream's do, but do not end the run
+             // here (the next overrun decides): a host too slow for the rate for a quarter of the time still restarts.
+-            const uint32_t jump = ts.seq - seq;
+-            if (ts.skipped - st.skipped != jump || jump > 100000)
++            const uint32_t jump = ts.seq - seq, chip = ts.skipped - st.skipped;
++            // Play RX (wifi-sdr-0014): after a lost trailer the packets read since may be several banks': the jump
++            // need not be the chip's skips alone, as long as it stays inside the drop window. A jump back is huge
++            // here (unsigned) and still ends the run.
++            const bool resync = lost_trailer && chip <= jump && jump <= drop_window;
++            if (!resync && (chip != jump || jump > 100000))
+               throw std::runtime_error("trailer seq " + std::to_string(ts.seq) + " != " + std::to_string(seq));
+-            drop_window_from(ts.seq);
+-            for (uint32_t i = seq; i != ts.seq && recent_drops.size() * kDropShare <= drop_window; i++)
+-              recent_drops.push_back(i);
+-            for (uint32_t i = 0; i < jump; i++) {
+-              st.mid_drops++;
+-              if (_c.on_drop)
+-                _c.on_drop(seq + i < kStartGraceBanks);
++            if (resync) {
++              // (the bank in hand went through mid_drop when its trailer was found lost; the trailer's bank is
++              // dropped by late_skip, below)
++              for (uint32_t i = seq + 1; i != ts.seq + 1; i++)
++                if (!(i < kStartGraceBanks || mid_drop(i, "lost with a trailer")))
++                  throw std::runtime_error("trailer seq " + std::to_string(ts.seq) + " != " + std::to_string(seq) +
++                                           ": too many banks dropped");
++              for (uint32_t i = 0; i < jump; i++)
++                if (_c.on_drop)
++                  _c.on_drop(seq + i < kStartGraceBanks);
++            } else {
++              drop_window_from(ts.seq);
++              for (uint32_t i = seq; i != ts.seq && recent_drops.size() * kDropShare <= drop_window; i++)
++                recent_drops.push_back(i);
++              for (uint32_t i = 0; i < jump; i++) {
++                st.mid_drops++;
++                if (_c.on_drop)
++                  _c.on_drop(seq + i < kStartGraceBanks);
++              }
+             }
+-            st.skipped += jump;
+-            if (st.skipped <= 8 || st.skipped % 500 < jump)
++            st.skipped += chip;
++            if (chip && (st.skipped <= 8 || st.skipped % 500 < chip))
+               std::fprintf(stderr, "stream: bank %u: the chip skipped %u bank(s) it was too late for (%u this run)\n",
+-                           ts.seq, jump, st.skipped);
++                           ts.seq, chip, st.skipped);
++            if (resync)
++              std::fprintf(stderr, "stream: bank %u: in step again after a lost trailer (%u bank(s) dropped)\n",
++                           ts.seq, jump + 1);
+             seq = ts.seq;
+             bi.seq = seq;
+             b = _c.gapped ? 0 : static_cast<int>(seq & 1);

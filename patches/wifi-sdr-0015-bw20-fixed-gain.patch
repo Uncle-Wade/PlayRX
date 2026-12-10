@@ -1,0 +1,16 @@
+diff -ru a/src/receiver.cpp b/src/receiver.cpp
+--- a/src/receiver.cpp
++++ b/src/receiver.cpp
+@@ -325,7 +325,11 @@
+     // 40 MHz band, with what lies 10 to 20 MHz from the centre folded into the stream (~2 dB of noise: on air,
+     // fpvDROID's patches/rate-20-filter.md). 8822C: devourer's, per width, as before.
+     // Play RX (wifi-sdr-0007): RxSettings::filter20 false leaves it to devourer, as before 0005 (Settings, for comparing)
+-    c.la.dfir = _caps.cu ? 0 : width >= 40 && fs >= width * 1e6 ? width : cur.filter20 ? 20 : 0;
++    // Play RX (wifi-sdr-0015, after snokvist/wifi-sdr d653cc1): the BW20 set only at a fixed gain. With the chip's own
++    // gain control on (RxSettings::agc, CCA on) and an OFDM signal about, BW20 freezes the LA in 121-sample runs,
++    // ~9000 a second (0 with the wide set); the one bit (0xc20/0xe20[31]) both filters and freezes, so the two cannot
++    // be had apart. With AGC the channel keeps its own set (devourer's, 0), the band folds as before 0005.
++    c.la.dfir = _caps.cu ? 0 : width >= 40 && fs >= width * 1e6 ? width : cur.filter20 && !cur.agc ? 20 : 0;
+     if (!_caps.cu)
+       c.la.dma_type = kDmaBothPaths8822b;
+     c.gapped = cur.rate_sel < _caps.min_rate_sel;

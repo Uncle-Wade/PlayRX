@@ -1,0 +1,72 @@
+diff -ru a/src/rtlreg.cpp b/src/rtlreg.cpp
+--- a/src/rtlreg.cpp
++++ b/src/rtlreg.cpp
+@@ -30,7 +30,7 @@
+   int r = libusb_control_transfer(_h, 0xC0, kReq, a, 0, b, static_cast<uint16_t>(len), kTimeoutMs);
+   _xfers++;
+   if (r != len)
+-    throw UsbError("read " + hex32(a) + " failed: " + libusb_error_name(r));
++    throw UsbError("read " + hex32(a) + " failed: " + libusb_error_name(r), r < 0 ? r : 0);
+   uint32_t v = 0;
+   std::memcpy(&v, b, static_cast<size_t>(len));
+   return v;
+@@ -42,7 +42,7 @@
+   int r = libusb_control_transfer(_h, 0x40, kReq, a, 0, b, static_cast<uint16_t>(len), kTimeoutMs);
+   _xfers++;
+   if (r != len)
+-    throw UsbError("write " + hex32(a) + " failed: " + libusb_error_name(r));
++    throw UsbError("write " + hex32(a) + " failed: " + libusb_error_name(r), r < 0 ? r : 0);
+ }
+ 
+ void Reg::block_read(uint16_t a, void *buf, size_t n) {
+@@ -52,7 +52,7 @@
+                                   static_cast<uint16_t>(n), kTimeoutMs);
+   _xfers++;
+   if (r != static_cast<int>(n))
+-    throw UsbError("block read " + hex32(a) + " failed: " + libusb_error_name(r));
++    throw UsbError("block read " + hex32(a) + " failed: " + libusb_error_name(r), r < 0 ? r : 0);
+ }
+ 
+ void Reg::block_write(uint16_t a, const void *buf, size_t n) {
+@@ -63,7 +63,7 @@
+                                   static_cast<uint16_t>(n), kTimeoutMs);
+   _xfers++;
+   if (r != static_cast<int>(n))
+-    throw UsbError("block write " + hex32(a) + " failed: " + libusb_error_name(r));
++    throw UsbError("block write " + hex32(a) + " failed: " + libusb_error_name(r), r < 0 ? r : 0);
+ }
+ 
+ void Reg::sram_read(uint32_t ocp, void *buf, size_t n) {
+diff -ru a/src/rtlreg.h b/src/rtlreg.h
+--- a/src/rtlreg.h
++++ b/src/rtlreg.h
+@@ -21,7 +21,10 @@
+ namespace wsdr {
+ 
+ struct UsbError : std::runtime_error {
+-  using std::runtime_error::runtime_error;
++  // Play RX (wifi-sdr-0016, after snokvist/wifi-sdr 0664576): the libusb error (LIBUSB_ERROR_*), 0 if none applies
++  // (a short transfer, a stuck DDMA)
++  explicit UsbError(const std::string &what, int code = 0) : std::runtime_error(what), code(code) {}
++  int code;
+ };
+ 
+ class Reg {
+diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -222,8 +222,12 @@
+           live_ph -= 2;
+         }
+       }
+-    } catch (const UsbError &) {
+-      if (++live_fails > 16)
++    } catch (const UsbError &e) {
++      // Play RX (wifi-sdr-0016, after snokvist/wifi-sdr 9e101ae / 0664576): only a transfer the chip refused
++      // (LIBUSB_ERROR_PIPE: about once in 4-6 minutes on some hosts, while bulk-IN goes on) is tried again. Anything
++      // else, a timeout above all, ends the run as a fault: each try of a timed-out transfer blocked the stream for
++      // the 1 s control timeout, so 16 of them held the picture for ~16 s.
++      if (e.code != LIBUSB_ERROR_PIPE || ++live_fails > 16)
+         throw;
+       if (_c.gain_retries)
+         ++*_c.gain_retries;

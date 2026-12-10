@@ -89,6 +89,7 @@ bool g_headless = true;
 #include "feed_server.h"
 #include "perf.h"
 #include "keep_awake.h"
+#include "watchdog.h"
 #include "log.h"
 #include "radio.h"
 #include "spectrum.h"
@@ -426,6 +427,12 @@ arx::LiveOut g_live;  // FPV Trackside / RTMP: every pilot's video as a stream
 #ifdef _WIN32
 arx::Dvr g_dvr;  // recording a pilot's picture to an MP4 file (dvr.h)
 #endif
+// Play RX (the watchdog, watchdog.h): after a restart, the low latency window's pilot to open it on again (0: none)
+// and whether it was full screen (--lowlat <n> [--lowlat-fs]); why this Play RX was started again ("" if it was not)
+int g_restore_lowlat = 0;
+bool g_restore_lowlat_fs = false;
+std::string g_restarted_why;
+int64_t g_started_ms = 0;
 #ifdef _WIN32
 arx::VCamWriter g_vcam;  // virtual cameras: every pilot as its own video device ("Play League Pilot 1" ...)
 arx::LowLatWindow g_lowlat;  // low latency mode: one pilot in its own Direct3D window, drawn line by line
@@ -476,7 +483,21 @@ struct Rx {
   std::string error;
   std::string status;   // Radio::status_json(), polled
   int64_t retry_ms = 0; // don't try to (re)open before this
+  // Play RX: an adapter given up after a fault (or one that would not open) is opened again at once, then 1, 2 and
+  // at most 3 s apart (reopen_delay_ms); the state reads "Reconnecting" meanwhile, not "No adapter". Both reset
+  // once it has streamed for 2 s.
+  int reopens = 0;
+  bool reconnecting = false;
+  int64_t streaming_since = 0;
 };
+
+// Play RX: how long before adapter n is opened again after its reopens-th fault or failed open in a row. Was 3 s
+// after a fault and 5 s after a failed open, every time: with the reopen's own ~1 s a fault cost 4 s of picture.
+// The short first wait lets the USB stack settle after the release.
+int64_t reopen_delay_ms(int reopens) {
+  static const int64_t k[] = {150, 1000, 2000, 3000};
+  return k[std::min(std::max(reopens, 0), 3)];
+}
 
 struct Slot {
   std::string name;
@@ -1871,8 +1892,55 @@ bool remove_pilot(int n) {
 // ---------------------------------------------------------------- periodic work
 void timing_regroup();
 const std::string &pilot_name(int n);
+#ifdef _WIN32
+// Play RX: after a restart (the watchdog) the low latency window opens again on its pilot, full screen if it was, once
+// that pilot is up (given up after 20 s). And the watchdog's test switches, for trying it out: PLAYRX_TEST_CRASH_S,
+// _HANG_S or _THROW_S = N: N seconds after the start, crash (an access violation), freeze the window and engine for
+// good, or throw an exception nothing catches on a thread of its own. The new Play RX does not inherit them.
+void watchdog_tick() {
+  const int64_t up = now_ms() - g_started_ms;
+  if (g_restore_lowlat) {
+    const int n = g_restore_lowlat;
+    if (n >= 1 && n <= kMaxSlots && active(n) && !parked(n)) {
+      KP_LOGI("low latency window: open again on pilot %d%s, as before the restart", n,
+              g_restore_lowlat_fs ? " (full screen)" : "");
+      g_lowlat.show(n, lowlat_title(n));
+      if (g_restore_lowlat_fs) g_lowlat.request_fullscreen();
+      g_restore_lowlat = 0;
+    } else if (up > 20000) {
+      g_restore_lowlat = 0;
+    }
+  }
+  const auto test_s = [](const char *name) {
+    const char *e = std::getenv(name);
+    return e && *e ? std::atoi(e) : -1;
+  };
+  static const int crash_s = test_s("PLAYRX_TEST_CRASH_S"), hang_s = test_s("PLAYRX_TEST_HANG_S"),
+                   throw_s = test_s("PLAYRX_TEST_THROW_S");
+  static bool fired = false;
+  if (fired) return;
+  if (crash_s >= 0 && up >= crash_s * 1000LL) {
+    fired = true;
+    KP_LOGW("test: crashing on purpose (PLAYRX_TEST_CRASH_S)");
+    volatile int *p = nullptr;
+    *p = 1;
+  } else if (hang_s >= 0 && up >= hang_s * 1000LL) {
+    fired = true;
+    KP_LOGW("test: freezing the window and engine on purpose (PLAYRX_TEST_HANG_S)");
+    for (;;) Sleep(1000);
+  } else if (throw_s >= 0 && up >= throw_s * 1000LL) {
+    fired = true;
+    KP_LOGW("test: an exception nothing catches, on purpose (PLAYRX_TEST_THROW_S)");
+    std::thread([] { throw std::runtime_error("test exception (PLAYRX_TEST_THROW_S)"); }).detach();
+  }
+}
+#endif
+
 void poll_status() {
   node_tick();
+#ifdef _WIN32
+  watchdog_tick();
+#endif
   timing_regroup();
   // streams for pilots with video (not spares, not timing-only mode)
   for (int i = 1; i <= kMaxSlots; i++) g_live.set_active(i, active(i) && (!g_settings.timing_only || ext_video(i)));
@@ -1911,10 +1979,25 @@ void poll_status() {
       // the adapter went away (unplugged): give it up and look again
       const std::string st = jstr(s->rx.status, "rx_state");
       if (st == "lost" || st == "error") {
-        KP_LOGW("pilot %d: adapter %s %s, releasing it", i, s->rx.adapter.c_str(), st.c_str());
+        const int64_t wait = reopen_delay_ms(s->rx.reopens);
+        KP_LOGW("pilot %d: adapter %s %s, releasing it (opened again in %.2f s)", i, s->rx.adapter.c_str(), st.c_str(),
+                wait / 1000.0);
         release(s->rx);
-        s->rx.retry_ms = now_ms() + 3000;
+        s->rx.retry_ms = now_ms() + wait;
+        s->rx.reopens++;
+        s->rx.reconnecting = true;
+        s->rx.streaming_since = 0;
         refresh_adapters();
+      } else if (st == "streaming") {
+        if (!s->rx.streaming_since) {
+          s->rx.streaming_since = now_ms();
+        } else if ((s->rx.reopens || s->rx.reconnecting) && now_ms() - s->rx.streaming_since > 2000) {
+          if (s->rx.reconnecting) KP_LOGI("pilot %d: adapter %s streaming again", i, s->rx.adapter.c_str());
+          s->rx.reopens = 0;
+          s->rx.reconnecting = false;
+        }
+      } else {
+        s->rx.streaming_since = 0;
       }
     }
     update_wide(i);
@@ -2192,6 +2275,13 @@ int slot_no(const Slot &s) {
     if (g_app.slots[i].get() == &s) return i;
   return 0;
 }
+// A slot without a radio: given up after a fault and to be opened again while an adapter is plugged in
+// ("reconnecting", Play RX), else none to be had, or the last open failed
+std::string no_radio_state(const Rx &rx) {
+  if (rx.reconnecting && !g_app.adapters.empty()) return "reconnecting";
+  return rx.error.empty() ? "no_adapter" : "error";
+}
+
 std::string slot_state(const Slot &s) {
   if (const int n = slot_no(s); n && net_video(n)) {  // video and timing from a feed node
     if (!g_net[n].connected()) return "net_error";
@@ -2206,14 +2296,14 @@ std::string slot_state(const Slot &s) {
   if (rh_only()) return "rotorhazard";
   if (g_settings.timing_only && s.lead > 0 && g_app.slots[s.lead] && g_app.slots[s.lead].get() != &s) {
     const Slot &l = *g_app.slots[s.lead];  // timed by another slot's adapter
-    if (l.rx.opening) return "opening";
-    if (!l.rx.radio) return "no_adapter";
+    if (l.rx.opening) return l.rx.reconnecting ? "reconnecting" : "opening";
+    if (!l.rx.radio) return no_radio_state(l.rx);
     return jbool(l.rx.status, "open") && jstr(l.rx.status, "rx_state") == "streaming" ? "timing" : "closed";
   }
   const std::string &j = s.rx.status;
-  if (s.rx.opening) return "opening";
+  if (s.rx.opening) return s.rx.reconnecting ? "reconnecting" : "opening";
   if (g_settings.timing_only && s.rx.radio && jbool(j, "open") && jstr(j, "rx_state") == "streaming") return "timing";
-  if (!s.rx.radio) return s.rx.error.empty() ? "no_adapter" : "error";
+  if (!s.rx.radio) return no_radio_state(s.rx);
   if (!jbool(j, "open")) return "closed";
   if (jbool(j, "locked")) return "locked";
   return jstr(j, "rx_state") == "streaming" ? "no_signal" : jstr(j, "rx_state");
@@ -2908,6 +2998,9 @@ LRESULT CALLBACK engine_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 #endif
     return 1;
   case WM_TIMER:
+#ifdef _WIN32
+    arx::watchdog::beat();  // (the window + engine thread is alive: watchdog.h)
+#endif
     if (wp == kTimerTiming) {
       feed_timing();
       if (!kRx) {  // Play RX: no race start
@@ -2944,7 +3037,8 @@ LRESULT CALLBACK engine_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       const std::string err = rx->error;
       release(*rx);
       rx->error = err;
-      rx->retry_ms = now_ms() + 5000;
+      rx->retry_ms = now_ms() + reopen_delay_ms(rx->reopens);
+      rx->reopens++;
       if (n == 0) g_app.scan_running = false;
     } else if (n == 0) {
       rx->radio->scan();
@@ -3035,6 +3129,9 @@ int main(int argc_in, char **argv_in) {
 #ifdef _WIN32
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  g_started_ms = now_ms();
+  // started again by the watchdog: wait for the old Play RX to be gone (its adapters, port and logs)
+  g_restarted_why = arx::watchdog::after_restart(argc, argv);
 #else
   const int argc = static_cast<int>(wptrs.size());
   const wchar_t *const *argv = wptrs.data();
@@ -3049,6 +3146,9 @@ int main(int argc_in, char **argv_in) {
     else if (a == L"--lan") g_app.lan = true;
     else if (a == L"--devtools") g_app.devtools = true;
     else if (a == L"-v") kp::set_log_debug(true);
+    else if (a == L"--after-restart" && i + 1 < argc) ++i;  // (watchdog.h: read by after_restart())
+    else if (a == L"--lowlat" && i + 1 < argc) g_restore_lowlat = _wtoi(argv[++i]);
+    else if (a == L"--lowlat-fs") g_restore_lowlat_fs = true;
 #ifdef __linux__
     else if (a == L"--headless") g_app.force_headless = true;
 #endif
@@ -3069,10 +3169,24 @@ int main(int argc_in, char **argv_in) {
 #endif
   kp::set_log_sink(log_sink);
 #ifdef _WIN32
-  // Play RX: PLAYRX_STDERR=<file> keeps what goes to stderr (the radio libraries' own messages: dropped banks, strays,
-  // skipped banks; a GUI program's stderr goes nowhere otherwise), for finding faults
-  if (const wchar_t *ef = _wgetenv(L"PLAYRX_STDERR"); ef && *ef && _wfreopen(ef, L"w", stderr))
-    std::setvbuf(stderr, nullptr, _IONBF, 0);
+  // Play RX: what goes to stderr kept in radio-log.txt beside log.txt (the last run's in radio-log.prev.txt): the radio
+  // libraries' own messages (dropped banks and why, strays, the chip's state at a fault, each open's bring-up) with
+  // every log line among them. A GUI program's stderr goes nowhere otherwise, and these were the only record of
+  // why a stream failed. PLAYRX_STDERR=<file> puts it elsewhere. Unbuffered: the stream's messages are rate-limited
+  // (a few a second at most), and a crash keeps every line written before it.
+  {
+    std::filesystem::path ef;
+    if (const wchar_t *e = _wgetenv(L"PLAYRX_STDERR"); e && *e) {
+      ef = e;
+    } else {
+      std::error_code ec;
+      std::filesystem::create_directories(data_dir(), ec);
+      ef = data_dir() / (g_app.sim ? L"radio-log.sim.txt" : L"radio-log.txt");
+      std::filesystem::rename(ef, data_dir() / (g_app.sim ? L"radio-log.sim.prev.txt" : L"radio-log.prev.txt"), ec);
+      if (std::filesystem::exists(ef, ec)) ef = data_dir() / L"radio-log.second-copy.txt";  // another Play RX has it
+    }
+    if (_wfreopen(ef.wstring().c_str(), L"w", stderr)) std::setvbuf(stderr, nullptr, _IONBF, 0);
+  }
 #endif
 #ifdef __linux__
   {
@@ -3115,6 +3229,8 @@ int main(int argc_in, char **argv_in) {
   g_app.web_dir = find_web_dir();
   load_settings();
   KP_LOGI("%s %s %s: data in %s", kProduct, kVersion, g_app.sim ? "(simulated)" : "", narrow(data_dir().wstring()).c_str());
+  if (!g_restarted_why.empty())
+    KP_LOGW("watchdog: started again: %s (the last run's logs: log.prev.txt, radio-log.prev.txt)", g_restarted_why.c_str());
 #ifdef _WIN32
   g_vcam.start(kProduct);
   vcam_apply();
@@ -3208,6 +3324,16 @@ int main(int argc_in, char **argv_in) {
   }).detach();
   SetTimer(g_engine, kTimerStatus, 250, nullptr);
   SetTimer(g_engine, kTimerTiming, 50, nullptr);
+#ifdef _WIN32
+  // Play RX: a crash or a freeze starts Play RX again (watchdog.h), the low latency window back where it was
+  arx::watchdog::watch("the low latency window", [] { return g_lowlat.stalled_ms(); }, 4000);
+  arx::watchdog::start([] {
+    std::wstring a;
+    if (const int L = g_lowlat.slot())
+      a = L" --lowlat " + std::to_wstring(L) + (g_lowlat.fullscreen() ? L" --lowlat-fs" : L"");
+    return a;
+  });
+#endif
   refresh_adapters();
 #ifndef _WIN32
   engine_loop.start();

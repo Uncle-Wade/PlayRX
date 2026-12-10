@@ -35,6 +35,7 @@ async function pollState() {
 const STATE_LABEL = {
   locked: ['Locked', 'pill-good'], no_signal: ['No signal', 'pill-warn'], opening: ['Opening adapter', 'pill-accent'],
   no_adapter: ['No adapter', 'pill-bad'], error: ['Adapter error', 'pill-bad'], closed: ['Closed', ''],
+  reconnecting: ['Reconnecting', 'pill-warn'],
   timing: ['Timing only', 'pill-good'], rotorhazard: ['RotorHazard', 'pill-good'],
   usb_live: ['USB video', 'pill-good'], usb_wait: ['USB: no picture', 'pill-warn'], usb_error: ['USB video error', 'pill-bad'],
   net_live: ['Feed node', 'pill-good'], net_wait: ['Feed node: no picture', 'pill-warn'], net_error: ['Feed node not reached', 'pill-bad'],
@@ -372,7 +373,7 @@ views.live = (el, arg) => {
       t.classList.toggle('wide', !!s.wide);  // a 16:9 camera: a 16:9 tile
       t.querySelector('.tile-name').textContent = s.name;
       t.querySelector('.tile-ch').textContent = `${s.channel} ${Math.round(s.mhz)}`;
-      const msg = {paused: 'PAUSED · LOW LATENCY', no_signal: 'NO SIGNAL', opening: 'OPENING ADAPTER', no_adapter: 'NO ADAPTER', error: 'ADAPTER ERROR', timing: 'TIMING ONLY', rotorhazard: 'ROTORHAZARD TIMING', usb_wait: 'NO USB PICTURE', usb_error: 'USB VIDEO ERROR'}[s.state] || '';
+      const msg = {paused: 'PAUSED · LOW LATENCY', no_signal: 'NO SIGNAL', opening: 'OPENING ADAPTER', reconnecting: 'RECONNECTING', no_adapter: 'NO ADAPTER', error: 'ADAPTER ERROR', timing: 'TIMING ONLY', rotorhazard: 'ROTORHAZARD TIMING', usb_wait: 'NO USB PICTURE', usb_error: 'USB VIDEO ERROR'}[s.state] || '';
       // not locked, but pictures still arriving (a weak or breaking-up signal): don't cover them with "NO SIGNAL"
       const pics = performance.now() - Number(t.querySelector('canvas').dataset.at || -1e9) < 1500;
       const weak = s.state === 'no_signal' && pics;

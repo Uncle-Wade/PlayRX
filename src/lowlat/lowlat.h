@@ -40,6 +40,11 @@ public:
   // the DVR: true once after R or the record button (the app toggles recording of slot()); whether slot() records
   bool take_record_request() { return _rec_req.exchange(false); }
   void set_recording(bool on) { _recording = on; }
+  // Play RX (the watchdog, watchdog.h): how long the window's thread has not been round its loop (0: fine, or the
+  // window not open); whether it is full screen; full screen asked for (a restart puts the pilot back where they were)
+  int64_t stalled_ms() const;
+  bool fullscreen() const { return _fs; }
+  void request_fullscreen() { _want_fs = true; }
 
   struct Stats {
     bool tearing = false;     // the display takes presents mid-scan (DXGI tearing support)
@@ -59,6 +64,8 @@ private:
   std::atomic<int> _slot{0};
   std::atomic<bool> _wide{false};
   std::atomic<bool> _rec_req{false}, _recording{false};
+  std::atomic<int64_t> _beat{0};               // watchdog::mono_ms() of the window thread's last pass round its loop
+  std::atomic<bool> _fs{false}, _want_fs{false};
   std::thread _th;
   std::atomic<bool> _quit{false}, _running{false};
   void *_hwnd = nullptr;  // HWND (the window thread's)
