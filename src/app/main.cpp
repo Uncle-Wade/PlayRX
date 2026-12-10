@@ -432,6 +432,10 @@ arx::Dvr g_dvr;  // recording a pilot's picture to an MP4 file (dvr.h)
 int g_restore_lowlat = 0;
 bool g_restore_lowlat_fs = false;
 bool g_restore_app_fs = false;  // the app window was full screen (--app-fs)
+// ... and where the two windows were: the app window's normal place and whether it was maximized (--app-pos
+// x,y,w,h,max), the low latency window's place when not full screen (--lowlat-pos x,y,w,h)
+int g_restore_app_pos[5] = {}, g_restore_lowlat_pos[4] = {};
+bool g_restore_app_pos_ok = false, g_restore_lowlat_pos_ok = false;
 std::string g_restarted_why;
 int64_t g_started_ms = 0;
 #ifdef _WIN32
@@ -1895,6 +1899,7 @@ void timing_regroup();
 const std::string &pilot_name(int n);
 #ifdef _WIN32
 void front_after_restart(int64_t up);
+void note_app_place();
 // Play RX: after a restart (the watchdog) the low latency window opens again on its pilot, full screen if it was, once
 // that pilot is up (given up after 20 s), in front of the other windows; else the app window comes to the front. And the watchdog's test switches, for trying it out: PLAYRX_TEST_CRASH_S,
 // _HANG_S or _THROW_S = N: N seconds after the start, crash (an access violation), freeze the window and engine for
@@ -1906,6 +1911,8 @@ void watchdog_tick() {
     if (n >= 1 && n <= kMaxSlots && active(n) && !parked(n)) {
       KP_LOGI("low latency window: open again on pilot %d%s, as before the restart", n,
               g_restore_lowlat_fs ? " (full screen)" : "");
+      if (g_restore_lowlat_pos_ok)
+        g_lowlat.open_at(g_restore_lowlat_pos[0], g_restore_lowlat_pos[1], g_restore_lowlat_pos[2], g_restore_lowlat_pos[3]);
       g_lowlat.show(n, lowlat_title(n));
       if (g_restore_lowlat_fs) g_lowlat.request_fullscreen();
       g_lowlat.request_front();
@@ -1914,6 +1921,7 @@ void watchdog_tick() {
       g_restore_lowlat = 0;
     }
   }
+  note_app_place();
   if (!g_restarted_why.empty()) front_after_restart(up);
   const auto test_s = [](const char *name) {
     const char *e = std::getenv(name);
@@ -3095,6 +3103,23 @@ void toggle_fullscreen(HWND hwnd) {
 // other windows, unless the low latency window is coming back (it comes to the front itself, and the pilot looks at
 // it). Tried at 0.8, 2 and 4 s (and while the low latency window's pilot is awaited) until it is in front.
 HWND g_top_hwnd = nullptr;
+// Where the app window is (its normal place, as GetWindowPlacement gives it, and whether it is maximized; before full
+// screen when it is), noted every tick: the watchdog's thread reads it when this Play RX has crashed or frozen, and
+// the new one opens its window there (--app-pos). Atomics, no lock: the thread that holds a lock may be the one gone.
+std::atomic<int> g_place_x{0}, g_place_y{0}, g_place_w{0}, g_place_h{0};
+std::atomic<bool> g_place_max{false}, g_place_ok{false};
+void note_app_place() {
+  if (!g_top_hwnd || !IsWindowVisible(g_top_hwnd)) return;
+  WINDOWPLACEMENT wp{};
+  wp.length = sizeof wp;
+  if (g_fs.on) wp = g_fs.wp;
+  else if (!GetWindowPlacement(g_top_hwnd, &wp)) return;
+  const RECT &r = wp.rcNormalPosition;
+  if (r.right <= r.left || r.bottom <= r.top) return;
+  g_place_x = r.left, g_place_y = r.top, g_place_w = r.right - r.left, g_place_h = r.bottom - r.top;
+  g_place_max = wp.showCmd == SW_SHOWMAXIMIZED || (wp.showCmd == SW_SHOWMINIMIZED && (wp.flags & WPF_RESTORETOMAXIMIZED));
+  g_place_ok = true;
+}
 void front_after_restart(int64_t up) {
   static int tries = 0;
   static bool fs_done = false;
@@ -3177,6 +3202,12 @@ int main(int argc_in, char **argv_in) {
     else if (a == L"--lowlat" && i + 1 < argc) g_restore_lowlat = _wtoi(argv[++i]);
     else if (a == L"--lowlat-fs") g_restore_lowlat_fs = true;
     else if (a == L"--app-fs") g_restore_app_fs = true;
+    else if (a == L"--app-pos" && i + 1 < argc)
+      g_restore_app_pos_ok = std::swscanf(argv[++i], L"%d,%d,%d,%d,%d", &g_restore_app_pos[0], &g_restore_app_pos[1],
+                                          &g_restore_app_pos[2], &g_restore_app_pos[3], &g_restore_app_pos[4]) == 5;
+    else if (a == L"--lowlat-pos" && i + 1 < argc)
+      g_restore_lowlat_pos_ok = std::swscanf(argv[++i], L"%d,%d,%d,%d", &g_restore_lowlat_pos[0], &g_restore_lowlat_pos[1],
+                                             &g_restore_lowlat_pos[2], &g_restore_lowlat_pos[3]) == 4;
 #ifdef __linux__
     else if (a == L"--headless") g_app.force_headless = true;
 #endif
@@ -3360,6 +3391,13 @@ int main(int argc_in, char **argv_in) {
     if (const int L = g_lowlat.slot())
       a = L" --lowlat " + std::to_wstring(L) + (g_lowlat.fullscreen() ? L" --lowlat-fs" : L"");
     if (g_fs.on) a += L" --app-fs";
+    if (g_place_ok)
+      a += L" --app-pos " + std::to_wstring(g_place_x.load()) + L"," + std::to_wstring(g_place_y.load()) + L"," +
+           std::to_wstring(g_place_w.load()) + L"," + std::to_wstring(g_place_h.load()) + (g_place_max ? L",1" : L",0");
+    int x, y, w, h;
+    if (g_lowlat.place(x, y, w, h))
+      a += L" --lowlat-pos " + std::to_wstring(x) + L"," + std::to_wstring(y) + L"," + std::to_wstring(w) + L"," +
+           std::to_wstring(h);
     return a;
   });
 #endif
@@ -3430,6 +3468,18 @@ int main(int argc_in, char **argv_in) {
 #ifdef _WIN32
     HWND top = static_cast<HWND>(w.window().value());
     g_top_hwnd = top;
+    if (g_restore_app_pos_ok) {  // (a restart: where the old window was, if that is still on a screen)
+      const int *p = g_restore_app_pos;
+      const RECT r{p[0], p[1], p[0] + p[2], p[1] + p[3]};
+      WINDOWPLACEMENT wp{};
+      wp.length = sizeof wp;
+      if (p[2] > 200 && p[3] > 150 && MonitorFromRect(&r, MONITOR_DEFAULTTONULL) && GetWindowPlacement(top, &wp)) {
+        wp.flags = 0;
+        wp.rcNormalPosition = r;
+        wp.showCmd = p[4] ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        SetWindowPlacement(top, &wp);
+      }
+    }
     w.bind("arxFullscreen", [top](const std::string &) -> std::string {
       toggle_fullscreen(top);
       return g_fs.on ? "true" : "false";

@@ -8,7 +8,7 @@
 //  - The new Play RX waits for the old one to be gone (--after-restart <pid>, after_restart()) before it opens its
 //    logs and the adapters, logs why it was started (PLAYRX_RESTART_WHY), and opens the low latency window again
 //    on the same pilot, full screen if it was (the command line's --lowlat <n> [--lowlat-fs], extra_args()), and
-//    the app window full screen if it was (--app-fs). Its window comes to the front (bring_to_front()): Windows
+//    the app window full screen if it was (--app-fs), both windows where they were (--app-pos, --lowlat-pos). Its window comes to the front (bring_to_front()): Windows
 //    otherwise opened it behind the others, the old process being gone and the new one never used.
 //  - At most kMaxRestarts within kRestartWindowS (PLAYRX_RESTARTS carries the count from one to the next): past
 //    that a crash ends Play RX for good (a crash loop) and a freeze is left alone.
@@ -262,7 +262,7 @@ inline void start(std::function<std::wstring()> extra_args) {
   if (LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
     for (int i = 1; i < argc; i++) {
       const std::wstring a = argv[i];
-      if ((a == L"--after-restart" || a == L"--lowlat") && i + 1 < argc) {
+      if ((a == L"--after-restart" || a == L"--lowlat" || a == L"--app-pos" || a == L"--lowlat-pos") && i + 1 < argc) {
         i++;
         continue;
       }

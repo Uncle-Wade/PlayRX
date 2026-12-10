@@ -267,6 +267,12 @@ void LowLatWindow::run() {
   }
   SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&win));
   _hwnd = hwnd;
+  if (_aset.exchange(false)) {  // (a restart: where the old window was, if that is still on a screen)
+    const int w = _aw, h = _ah;
+    const RECT a{_ax, _ay, _ax + w, _ay + h};
+    if (w > 100 && h > 100 && MonitorFromRect(&a, MONITOR_DEFAULTTONULL))
+      SetWindowPos(hwnd, nullptr, a.left, a.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+  }
 
   ID3D11Device *dev = nullptr;
   ID3D11DeviceContext *ctx = nullptr;
@@ -409,8 +415,16 @@ void LowLatWindow::run() {
   std::vector<uint8_t> work, frame;  // the lines copied out; the picture (window thread only)
   bool first = true, blanked = false;
   auto moved_at = clk::now() - std::chrono::hours(1);  // the mouse last moved (the record button)
+  auto placed_at = clk::now() - std::chrono::hours(1);
   while (ok && !_quit && !win.closed) {
     _beat = watchdog::mono_ms();  // (the watchdog: this thread is alive)
+    if (clk::now() - placed_at > std::chrono::milliseconds(200) && !IsIconic(hwnd)) {
+      // where it is when not full screen, five times a second (the watchdog: a restart opens it there)
+      placed_at = clk::now();
+      RECT p = saved;
+      if (!fullscreen) GetWindowRect(hwnd, &p);
+      if (p.right > p.left && p.bottom > p.top) _px = p.left, _py = p.top, _pw = p.right - p.left, _ph = p.bottom - p.top, _pok = true;
+    }
     // window messages, then wait for lines (or a message, or 100 ms)
     MSG msg;
     while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -645,6 +659,7 @@ void LowLatWindow::run() {
   if (win.closed || !ok) _slot = 0;  // the user closed it: the UI's button goes back to off
   _fs = false;
   _beat = 0;
+  _pok = false;
   _running = false;
   KP_LOGI("low latency window: closed");
 }

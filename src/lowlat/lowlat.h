@@ -46,6 +46,14 @@ public:
   bool fullscreen() const { return _fs; }
   void request_fullscreen() { _want_fs = true; }
   void request_front() { _want_front = true; }  // brought in front of every other window (watchdog::bring_to_front)
+  // where the window is when not full screen (screen pixels), noted by its thread as it goes (false: not open); and
+  // where to open it (before show(): a restart puts it where the old one was, if that is still on a screen)
+  bool place(int &x, int &y, int &w, int &h) const {
+    if (!_pok) return false;
+    x = _px, y = _py, w = _pw, h = _ph;
+    return true;
+  }
+  void open_at(int x, int y, int w, int h) { _ax = x, _ay = y, _aw = w, _ah = h, _aset = true; }
 
   struct Stats {
     bool tearing = false;     // the display takes presents mid-scan (DXGI tearing support)
@@ -67,6 +75,8 @@ private:
   std::atomic<bool> _rec_req{false}, _recording{false};
   std::atomic<int64_t> _beat{0};               // watchdog::mono_ms() of the window thread's last pass round its loop
   std::atomic<bool> _fs{false}, _want_fs{false}, _want_front{false};
+  std::atomic<int> _px{0}, _py{0}, _pw{0}, _ph{0}, _ax{0}, _ay{0}, _aw{0}, _ah{0};  // place(), open_at()
+  std::atomic<bool> _pok{false}, _aset{false};
   std::thread _th;
   std::atomic<bool> _quit{false}, _running{false};
   void *_hwnd = nullptr;  // HWND (the window thread's)
