@@ -431,6 +431,7 @@ arx::Dvr g_dvr;  // recording a pilot's picture to an MP4 file (dvr.h)
 // and whether it was full screen (--lowlat <n> [--lowlat-fs]); why this Play RX was started again ("" if it was not)
 int g_restore_lowlat = 0;
 bool g_restore_lowlat_fs = false;
+bool g_restore_app_fs = false;  // the app window was full screen (--app-fs)
 std::string g_restarted_why;
 int64_t g_started_ms = 0;
 #ifdef _WIN32
@@ -1893,8 +1894,9 @@ bool remove_pilot(int n) {
 void timing_regroup();
 const std::string &pilot_name(int n);
 #ifdef _WIN32
+void front_after_restart(int64_t up);
 // Play RX: after a restart (the watchdog) the low latency window opens again on its pilot, full screen if it was, once
-// that pilot is up (given up after 20 s). And the watchdog's test switches, for trying it out: PLAYRX_TEST_CRASH_S,
+// that pilot is up (given up after 20 s), in front of the other windows; else the app window comes to the front. And the watchdog's test switches, for trying it out: PLAYRX_TEST_CRASH_S,
 // _HANG_S or _THROW_S = N: N seconds after the start, crash (an access violation), freeze the window and engine for
 // good, or throw an exception nothing catches on a thread of its own. The new Play RX does not inherit them.
 void watchdog_tick() {
@@ -1906,11 +1908,13 @@ void watchdog_tick() {
               g_restore_lowlat_fs ? " (full screen)" : "");
       g_lowlat.show(n, lowlat_title(n));
       if (g_restore_lowlat_fs) g_lowlat.request_fullscreen();
+      g_lowlat.request_front();
       g_restore_lowlat = 0;
     } else if (up > 20000) {
       g_restore_lowlat = 0;
     }
   }
+  if (!g_restarted_why.empty()) front_after_restart(up);
   const auto test_s = [](const char *name) {
     const char *e = std::getenv(name);
     return e && *e ? std::atoi(e) : -1;
@@ -3086,6 +3090,29 @@ void toggle_fullscreen(HWND hwnd) {
     g_fs.on = false;
   }
 }
+
+// Play RX: after a restart (watchdog.h), once the app window shows: full screen again if it was, then in front of the
+// other windows, unless the low latency window is coming back (it comes to the front itself, and the pilot looks at
+// it). Tried at 0.8, 2 and 4 s (and while the low latency window's pilot is awaited) until it is in front.
+HWND g_top_hwnd = nullptr;
+void front_after_restart(int64_t up) {
+  static int tries = 0;
+  static bool fs_done = false;
+  static const int64_t at[] = {800, 2000, 4000};
+  if (tries >= 3 || !g_top_hwnd || !IsWindowVisible(g_top_hwnd) || up < at[tries]) return;
+  if (g_restore_app_fs && !fs_done) {
+    fs_done = true;
+    if (!g_fs.on) toggle_fullscreen(g_top_hwnd);
+  }
+  if (g_restore_lowlat || g_lowlat.slot()) return;  // (the low latency window: in front by itself)
+  tries++;
+  if (arx::watchdog::bring_to_front(g_top_hwnd)) {
+    KP_LOGI("watchdog: the window is in front again");
+    tries = 3;
+  } else if (tries == 3) {
+    KP_LOGW("watchdog: Windows kept the window from the front (it is on top of the others, without the keyboard)");
+  }
+}
 #endif
 
 std::filesystem::path find_web_dir() {
@@ -3149,6 +3176,7 @@ int main(int argc_in, char **argv_in) {
     else if (a == L"--after-restart" && i + 1 < argc) ++i;  // (watchdog.h: read by after_restart())
     else if (a == L"--lowlat" && i + 1 < argc) g_restore_lowlat = _wtoi(argv[++i]);
     else if (a == L"--lowlat-fs") g_restore_lowlat_fs = true;
+    else if (a == L"--app-fs") g_restore_app_fs = true;
 #ifdef __linux__
     else if (a == L"--headless") g_app.force_headless = true;
 #endif
@@ -3331,6 +3359,7 @@ int main(int argc_in, char **argv_in) {
     std::wstring a;
     if (const int L = g_lowlat.slot())
       a = L" --lowlat " + std::to_wstring(L) + (g_lowlat.fullscreen() ? L" --lowlat-fs" : L"");
+    if (g_fs.on) a += L" --app-fs";
     return a;
   });
 #endif
@@ -3400,6 +3429,7 @@ int main(int argc_in, char **argv_in) {
     w.set_size(1440, 900, WEBVIEW_HINT_NONE);
 #ifdef _WIN32
     HWND top = static_cast<HWND>(w.window().value());
+    g_top_hwnd = top;
     w.bind("arxFullscreen", [top](const std::string &) -> std::string {
       toggle_fullscreen(top);
       return g_fs.on ? "true" : "false";

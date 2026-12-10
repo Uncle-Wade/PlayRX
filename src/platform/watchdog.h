@@ -7,7 +7,9 @@
 //    kStallMs, or a watched thread (watch(): the low latency window's) reports a stall past its own limit. The same.
 //  - The new Play RX waits for the old one to be gone (--after-restart <pid>, after_restart()) before it opens its
 //    logs and the adapters, logs why it was started (PLAYRX_RESTART_WHY), and opens the low latency window again
-//    on the same pilot, full screen if it was (the command line's --lowlat <n> [--lowlat-fs], extra_args()).
+//    on the same pilot, full screen if it was (the command line's --lowlat <n> [--lowlat-fs], extra_args()), and
+//    the app window full screen if it was (--app-fs). Its window comes to the front (bring_to_front()): Windows
+//    otherwise opened it behind the others, the old process being gone and the new one never used.
 //  - At most kMaxRestarts within kRestartWindowS (PLAYRX_RESTARTS carries the count from one to the next): past
 //    that a crash ends Play RX for good (a crash loop) and a freeze is left alone.
 //
@@ -130,6 +132,7 @@ inline void relaunch(const char *why, bool crash) {
   si.cb = sizeof si;
   PROCESS_INFORMATION pi{};
   if (CreateProcessW(s.exe.c_str(), buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+    AllowSetForegroundWindow(pi.dwProcessId);  // (works when this one is in front: its window may then come forward)
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
   }
@@ -204,6 +207,27 @@ inline void loop() {
 }
 } // namespace detail
 
+// Put window h in front, after a restart. Windows lets a program take the foreground only in some cases (it was started
+// by the program in front, or the user has just used it), and one started by a Play RX that crashed or froze is none
+// of them: its window opened behind the others. So the window is made topmost and back again (the order of windows
+// needs no such right: it comes out on top of every ordinary window), and the foreground is asked for with this
+// thread's input joined to the foreground window's (the usual way past the lock). Call it on h's own thread.
+// True: h is in front, with the keyboard.
+inline bool bring_to_front(HWND h) {
+  if (!h || !IsWindow(h)) return false;
+  ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW);
+  const HWND fg = GetForegroundWindow();
+  const DWORD me = GetCurrentThreadId(), fg_thread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+  const bool attached = fg_thread && fg_thread != me && AttachThreadInput(me, fg_thread, TRUE);
+  SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+  SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+  BringWindowToTop(h);
+  SetForegroundWindow(h);
+  if (GetWindowThreadProcessId(h, nullptr) == me) SetFocus(h);
+  if (attached) AttachThreadInput(me, fg_thread, FALSE);
+  return GetForegroundWindow() == h;
+}
+
 // At the very start of main(): with --after-restart <pid>, wait (up to 8 s) for that Play RX to be gone, so that
 // its adapters, port and log files are free. Returns why it was restarted ("" if it was not).
 inline std::string after_restart(int argc, wchar_t **argv) {
@@ -242,7 +266,7 @@ inline void start(std::function<std::wstring()> extra_args) {
         i++;
         continue;
       }
-      if (a == L"--lowlat-fs") continue;
+      if (a == L"--lowlat-fs" || a == L"--app-fs") continue;
       s.args += L" " + detail::quote(a);
     }
     LocalFree(argv);

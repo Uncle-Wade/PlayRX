@@ -45,6 +45,7 @@ public:
   int64_t stalled_ms() const;
   bool fullscreen() const { return _fs; }
   void request_fullscreen() { _want_fs = true; }
+  void request_front() { _want_front = true; }  // brought in front of every other window (watchdog::bring_to_front)
 
   struct Stats {
     bool tearing = false;     // the display takes presents mid-scan (DXGI tearing support)
@@ -65,7 +66,7 @@ private:
   std::atomic<bool> _wide{false};
   std::atomic<bool> _rec_req{false}, _recording{false};
   std::atomic<int64_t> _beat{0};               // watchdog::mono_ms() of the window thread's last pass round its loop
-  std::atomic<bool> _fs{false}, _want_fs{false};
+  std::atomic<bool> _fs{false}, _want_fs{false}, _want_front{false};
   std::thread _th;
   std::atomic<bool> _quit{false}, _running{false};
   void *_hwnd = nullptr;  // HWND (the window thread's)

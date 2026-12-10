@@ -420,6 +420,7 @@ void LowLatWindow::run() {
     if (win.toggle_fs) win.toggle_fs = false, set_fullscreen(!fullscreen);
     if (win.leave_fs) win.leave_fs = false, set_fullscreen(false);
     if (_want_fs.exchange(false)) set_fullscreen(true);  // (a restart: the pilot was full screen)
+    if (_want_front.exchange(false)) watchdog::bring_to_front(hwnd);  // (a restart: in front of the others)
     if (win.record) win.record = false, _rec_req = true, moved_at = clk::now();
     if (win.moved) win.moved = false, moved_at = clk::now();
     const bool btn_up = clk::now() - moved_at < std::chrono::milliseconds(kBtnShowMs);
