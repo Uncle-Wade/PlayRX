@@ -1,0 +1,16 @@
+diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -527,8 +527,10 @@
+           // first byte: that dropped every bank of a host whose banks take a little longer to go out (an LG G7+ at
+           // 40 MS/s), though each of their parts was read out ahead of the ADC.
+           std::string late_why;
+-          bool bogus = end5 > kStampSane5 || end5 < -kStampSane5;  // (Play RX: see kStampSane5)
+-          for (int k = 0; k < 4 && !bogus; k++) {
++          // Play RX (wifi-sdr-0011): WSDR_NO_BOGUS=1 leaves the 0006 check out (to compare)
++          static const bool no_bogus = [] { const char *e = std::getenv("WSDR_NO_BOGUS"); return e && std::atoi(e) != 0; }();
++          bool bogus = !no_bogus && (end5 > kStampSane5 || end5 < -kStampSane5);  // (Play RX: see kStampSane5)
++          for (int k = 0; k < 4 && !bogus && !no_bogus; k++) {
+             const int32_t at5 = static_cast<int32_t>((k == 0 ? ts.start5 : ts.taken5[k - 1]) - ts.target5);
+             bogus = at5 > kStampSane5 || at5 < -kStampSane5;
+           }

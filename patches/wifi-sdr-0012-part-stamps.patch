@@ -1,0 +1,57 @@
+diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -529,11 +529,29 @@
+           std::string late_why;
+           // Play RX (wifi-sdr-0011): WSDR_NO_BOGUS=1 leaves the 0006 check out (to compare)
+           static const bool no_bogus = [] { const char *e = std::getenv("WSDR_NO_BOGUS"); return e && std::atoi(e) != 0; }();
+-          bool bogus = !no_bogus && (end5 > kStampSane5 || end5 < -kStampSane5);  // (Play RX: see kStampSane5)
+-          for (int k = 0; k < 4 && !bogus && !no_bogus; k++) {
+-            const int32_t at5 = static_cast<int32_t>((k == 0 ? ts.start5 : ts.taken5[k - 1]) - ts.target5);
+-            bogus = at5 > kStampSane5 || at5 < -kStampSane5;
++          // Play RX (wifi-sdr-0012): the parts' own stamps (taken5) count only when they are times of this bank: in
++          // order from its start to its end. The onboard program on Wade's 8812BU (Windows, 40 MS/s) leaves them as
++          // they were: the same word in all three, ~10 s behind the bank and ~1024 ticks further each bank, and 0006
++          // took every bank for a bogus one and dropped it (no picture at all: "No signal", then "No adapter" as the
++          // run gave up). Not checked, they would also turn into "late" once the clock had gone 2^31 ticks past them
++          // (~7 min): that is the "429280460 us after due" 0006 was written for. Without them a bank is timed by its
++          // start and its end, as part 0 and the end were already.
++          bool parts_ok = true;
++          {
++            uint32_t prev = ts.start5;
++            for (int k = 0; k < 3 && parts_ok; k++) {
++              parts_ok = static_cast<int32_t>(ts.taken5[k] - prev) >= 0 && static_cast<int32_t>(ts.end5 - ts.taken5[k]) >= 0;
++              prev = ts.taken5[k];
++            }
+           }
++          if (!parts_ok && st.stamp_parts_off++ == 0)
++            std::fprintf(stderr, "stream: bank %u: the parts' trailer stamps are not times of the bank (%+d %+d %+d ticks "
++                                 "from due): banks timed by their start and end only\n", seq,
++                         static_cast<int32_t>(ts.taken5[0] - ts.target5), static_cast<int32_t>(ts.taken5[1] - ts.target5),
++                         static_cast<int32_t>(ts.taken5[2] - ts.target5));
++          const int32_t start_at5 = static_cast<int32_t>(ts.start5 - ts.target5);
++          bool bogus = !no_bogus && (end5 > kStampSane5 || end5 < -kStampSane5 || start_at5 > kStampSane5 ||
++                                     start_at5 < -kStampSane5);  // (Play RX: see kStampSane5; 0012: start and end only)
+           if (bogus && !_c.gapped) {
+             if (st.bogus_stamps++ < 8 || st.bogus_stamps % 100 == 0)
+               std::fprintf(stderr, "stream: bank %u: a trailer stamp that is not a time (start %+d, end %+d, parts %+d %+d %+d"
+@@ -543,7 +561,7 @@
+                            static_cast<int32_t>(ts.taken5[2] - ts.target5), st.bogus_stamps);
+             late_skip = true;
+           }
+-          for (int k = 0; k < 4 && late_why.empty() && !bogus; k++) {
++          for (int k = 0; k < (parts_ok ? 4 : 1) && late_why.empty() && !bogus; k++) {  // (0012: part 0 only, see parts_ok)
+             const int32_t at5 = static_cast<int32_t>((k == 0 ? ts.start5 : ts.taken5[k - 1]) - ts.target5);
+             if (at5 > adc_back5(chunk_off(k) - 24) - kPartMargin5)
+               late_why = "part " + std::to_string(k) + " started " + std::to_string(at5 / 5) + " us after due";
+diff -ru a/src/stream88xx.h b/src/stream88xx.h
+--- a/src/stream88xx.h
++++ b/src/stream88xx.h
+@@ -73,6 +73,7 @@
+   unsigned start_late_skips = 0; // AnalogRX: late banks dropped at the start of a run (behind a USB hub)
+   unsigned mid_drops = 0;        // Play League: banks dropped mid-run (shipped late / overrun) instead of a restart
+   unsigned bogus_stamps = 0;     // Play RX (wifi-sdr-0006): banks dropped for a trailer stamp that is not a time
++  unsigned stamp_parts_off = 0;  // Play RX (wifi-sdr-0012): banks whose parts' stamps were not times of the bank
+   double late_max_us = 0, ship_max_us = 0, end_max_us = 0;
+   double wall_s = 0;
+   std::string error;       // empty unless the stream stopped on a fault

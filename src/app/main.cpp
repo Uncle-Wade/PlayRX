@@ -3068,6 +3068,12 @@ int main(int argc_in, char **argv_in) {
   LocalFree(argv);
 #endif
   kp::set_log_sink(log_sink);
+#ifdef _WIN32
+  // Play RX: PLAYRX_STDERR=<file> keeps what goes to stderr (the radio libraries' own messages: dropped banks, strays,
+  // skipped banks; a GUI program's stderr goes nowhere otherwise), for finding faults
+  if (const wchar_t *ef = _wgetenv(L"PLAYRX_STDERR"); ef && *ef && _wfreopen(ef, L"w", stderr))
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+#endif
 #ifdef __linux__
   {
     // One Play RX at a time (for this user's data folder; the simulator keeps its own): a second one would fight the

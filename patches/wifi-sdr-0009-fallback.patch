@@ -1,0 +1,73 @@
+diff -ru a/src/receiver.cpp b/src/receiver.cpp
+--- a/src/receiver.cpp
++++ b/src/receiver.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++#include <atomic>
+ #include "receiver.h"
+ 
+ #include <algorithm>
+@@ -218,6 +219,14 @@
+   return s;
+ }
+ 
++// Play RX (wifi-sdr-0009): the two 40 MS/s settings from wifi-sdr-0008 (the deeper queue, fpvDROID #59; the 4 us
++// guard, fpvDROID #58), each taken back for the rest of the process when starts fail with them on. Process-wide, not
++// per worker: a worker that gives up (5 failed starts) has its adapter released and opened again, which starts a new
++// worker, and a per-worker flag (0008's deep_refused) was lost with it: the start failed, the adapter was dropped and
++// opened again, over and over (the picture: "No adapter" and "No signal" by turns).
++static std::atomic<bool> g_deep_off{false};
++static std::atomic<bool> g_guard_off{false};
++
+ void Receiver::worker() {
+   struct Done { // the worker ends (stop, Lost, Error): say so in the status
+     Receiver *r;
+@@ -230,7 +239,6 @@
+   int consecutive_faults = 0;
+   bool unwedge_tried = false; // fpvDROID: the last run ended wedged and this one is its one new start
+   bool wedge_seen = false;    // fpvDROID: a run of this worker ended wedged (StreamCfg::unwedge_us, below)
+-  bool deep_refused = false;  // Play RX (wifi-sdr-0008): the host would not take the owner's deeper queue
+   while (_active) {
+     // Let a burst of setter calls settle before restarting.
+     for (;;) {
+@@ -286,7 +294,8 @@
+     // Play RX (wifi-sdr-0008, fpvDROID #59): the number the owner asks for (RxSettings::depth; 0: the above)
+     // If the host refuses that many (a bulk-IN submit fails: fpvDROID measured 768 on phones, not on every
+     // Windows USB stack), the worker keeps wifi-sdr's number until the adapter is opened again.
+-    if (cur.depth > 0 && !deep_refused)
++    const int default_depth = c.depth;
++    if (cur.depth > 0 && !g_deep_off)  // (wifi-sdr-0009: off for the process once starts failed with it)
+       c.depth = std::min(cur.depth, 1024);
+     // AnalogRX: WSDR_URB_DEPTH overrides the posted bulk-IN transfers (Windows tuning experiments)
+     if (const char *d = std::getenv("WSDR_URB_DEPTH"))
+@@ -328,7 +337,7 @@
+     // other bank) had 1.9 % of all samples 0.4 ms old with the 20 us; with 4 us, 0.04 %. Slower rates leave a bank
+     // twice the time and more and keep the 20 us; so does gapped 40 MS/s, where the LA is stopped while its bank
+     // goes out. Measurements: fpvDROID's patches/c2h-wedge.md. WSDR_GUARD_US sets the wait instead, at every rate.
+-    if (cur.rate_sel == 1 && !c.gapped) // 40 MS/s, continuous
++    if (cur.rate_sel == 1 && !c.gapped && !g_guard_off) // 40 MS/s, continuous (wifi-sdr-0009: unless taken back)
+       c.guard_us = 4;
+     if (const char *e = std::getenv("WSDR_GUARD_US"))
+       c.guard_us = std::max(0, std::atoi(e));
+@@ -394,9 +403,18 @@
+     } catch (const std::exception &e) {
+       ss.error = e.what();
+     }
+-    if (cur.depth > 0 && !deep_refused && ss.error.rfind("bulk-IN submit", 0) == 0) {
+-      deep_refused = true;  // (Play RX, wifi-sdr-0008: the next start posts wifi-sdr's own number)
+-      ss.error += " (deeper queue refused: back to the default)";
++    // Play RX (wifi-sdr-0009): a start that delivered no bank, with a 0008 setting on, takes one setting back (the
++    // deeper queue first, then the 4 us guard) and gets a fresh count of starts. Faults after banks came (a few in
++    // ten minutes on some PCs) leave both alone. Environment overrides (WSDR_URB_DEPTH, WSDR_GUARD_US) are not touched.
++    const bool start_failed = !ss.error.empty() && !clean_start && !_restart && _active;
++    const bool deep_on = c.depth > default_depth && !std::getenv("WSDR_URB_DEPTH");
++    const bool guard_on = c.guard_us == 4 && !std::getenv("WSDR_GUARD_US");
++    if (start_failed && deep_on && !g_deep_off.exchange(true)) {
++      ss.error += " (deeper USB queue taken back: " + std::to_string(default_depth) + " transfers from now on)";
++      consecutive_faults = 0;
++    } else if (start_failed && guard_on && !deep_on && !g_guard_off.exchange(true)) {
++      ss.error += " (4 us guard taken back: 20 us from now on)";
++      consecutive_faults = 0;
+     }
+     {
+       std::lock_guard<std::mutex> l(_m);

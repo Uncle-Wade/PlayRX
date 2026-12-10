@@ -1,0 +1,61 @@
+diff -ru a/src/receiver.cpp b/src/receiver.cpp
+--- a/src/receiver.cpp
++++ b/src/receiver.cpp
+@@ -337,8 +337,11 @@
+     // other bank) had 1.9 % of all samples 0.4 ms old with the 20 us; with 4 us, 0.04 %. Slower rates leave a bank
+     // twice the time and more and keep the 20 us; so does gapped 40 MS/s, where the LA is stopped while its bank
+     // goes out. Measurements: fpvDROID's patches/c2h-wedge.md. WSDR_GUARD_US sets the wait instead, at every rate.
+-    if (cur.rate_sel == 1 && !c.gapped && !g_guard_off) // 40 MS/s, continuous (wifi-sdr-0009: unless taken back)
+-      c.guard_us = 4;
++    // Play RX (wifi-sdr-0010): not by default any more. On Wade's Windows PC (USB 3, 8812BU) the 4 us had banks
++    // ending early, their trailer a part short, within 0.04 to 5 s of every start ("framing: ... len 192 desc
++    // a8.00.80.80"); with the 20 us that was a few an hour. fpvDROID measured the 4 us on phones only.
++    // WSDR_GUARD_US=4 still sets it, for trying.
++    (void)g_guard_off;
+     if (const char *e = std::getenv("WSDR_GUARD_US"))
+       c.guard_us = std::max(0, std::atoi(e));
+     c.live_igi = live_gain(cur) ? &_live_igi : nullptr;
+diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -162,6 +162,13 @@
+   uint8_t data_desc[24], trl_desc[24];
+   desc(data_desc, kChunk);
+   desc(trl_desc, kTrailerPayload);
++  // Play RX (wifi-sdr-0010): a trailer is a trailer with bit 7 of its descriptor's byte 2 set too. The chip sets it on
++  // a trailer that comes a part early (seen on Windows at 40 MS/s: a8.00.80.80 .. 10), and compared byte for byte
++  // that trailer was no trailer: not the short bank it is (dropped, the run goes on) but a framing fault (a restart).
++  const auto is_trl = [&](const uint8_t *p) {
++    return p[0] == trl_desc[0] && p[1] == trl_desc[1] && (p[2] & 0x7F) == trl_desc[2] &&
++           std::memcmp(p + 3, trl_desc + 3, 9) == 0;
++  };
+   std::vector<uint8_t> bank(kBankBytes);
+   constexpr int kFull = 16384, kCut = 15360; // fpvDROID: a whole transfer; a packet short of its end (see below)
+   std::vector<uint8_t> mend(2 * kFull);
+@@ -399,7 +406,7 @@
+         // AnalogRX: the late start (above) overruns the next bank too; the chip then sends that bank's trailer
+         // early, one 16 KiB part short. Within the first banks of a run, drop the incomplete bank and go on.
+         // Play League: mid-run the same overrun is dropped too (see mid_drop), once per bank.
+-        if (part < 4 && static_cast<size_t>(d.len) == 24 + kTrailerPayload && std::memcmp(d.data, trl_desc, 12) == 0 &&
++        if (part < 4 && static_cast<size_t>(d.len) == 24 + kTrailerPayload && is_trl(d.data) &&
+             (seq < kStartGraceBanks || late_skip || mid_drop(seq, "short (" + std::to_string(part) + " of 4 parts)"))) {
+           if (seq < kStartGraceBanks && st.start_late_skips++ < 4)
+             std::fprintf(stderr, "stream: bank %u short (%d of 4 parts) at the start of the run, dropped\n", seq, part);
+@@ -451,7 +458,7 @@
+           pkt = mend.data() + k;
+           len = static_cast<int>(24 + kChunk);
+         } else if (part == 3 && d.len == kCut + static_cast<int>(24 + kTrailerPayload) &&
+-                   std::memcmp(d.data, data_desc, 12) == 0 && std::memcmp(d.data + kCut, trl_desc, 12) == 0) {
++                   std::memcmp(d.data, data_desc, 12) == 0 && is_trl(d.data + kCut)) {
+           if (!drop_cut(seq, part, late_skip))
+             throw std::runtime_error("framing: bank " + std::to_string(seq) + " part 3 cut short");
+           late_skip = true;
+@@ -462,7 +469,7 @@
+         }
+         const uint8_t *want = trailer ? trl_desc : data_desc;
+         const size_t want_len = 24 + (trailer ? kTrailerPayload : kChunk);
+-        if (static_cast<size_t>(len) != want_len || std::memcmp(pkt, want, 12) != 0) {
++        if (static_cast<size_t>(len) != want_len || (trailer ? !is_trl(pkt) : std::memcmp(pkt, want, 12) != 0)) {
+           // Play League: a data part of the right length whose descriptor the ADC overwrote (an overrun, see
+           // mid_drop): keep reading the bank's parts so the stream stays in step, then drop the bank.
+           const bool overrun = !trailer && static_cast<size_t>(len) == want_len && seq >= kStartGraceBanks &&
