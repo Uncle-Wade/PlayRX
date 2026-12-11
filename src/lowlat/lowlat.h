@@ -75,7 +75,7 @@ private:
 
   std::atomic<int> _slot{0};
   std::atomic<bool> _wide{false};
-  std::atomic<bool> _hq{true};  // set_sharp_scaling()
+  std::atomic<bool> _hq{false};  // set_sharp_scaling()
   std::atomic<bool> _rec_req{false}, _recording{false};
   std::atomic<int64_t> _beat{0};               // watchdog::mono_ms() of the window thread's last pass round its loop
   std::atomic<bool> _fs{false}, _want_fs{false}, _want_front{false};

@@ -296,7 +296,7 @@ struct Settings {
   int auto_fps = 1;         // a busy PC (Keep up on a busy PC): 0 off, 1 step down to 30 / 15, 2 skip late pictures (Radio::set_auto_fps)
   int battery = 0;          // battery saver (Settings -> Picture): 0 off, 1 light, 2 30 fps, 3 max (Radio::set_battery)
   bool hd = false;          // HD picture on every feed (Live view's HD button): steady picture, channel filter
-  bool sharp_scaling = true; // Sharp scaling (Settings -> Picture): the low latency window scaled up bicubic, not bilinear
+  bool sharp_scaling = false; // Sharp scaling (Settings -> Picture): the low latency window scaled up bicubic, not bilinear
   bool sharp_osd = false;   // Sharp OSD (Settings -> Picture): clean colour at sharp edges + still weave (full vertical detail where still)
   bool usb3_recovery = true; // USB 3 recovery (Settings -> Receivers): free a locked-up adapter USB link in place (wsdr::set_usb3_recovery)
   // a race without a heat loaded (Start race on whoever is in the slots): its format

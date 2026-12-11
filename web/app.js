@@ -853,7 +853,7 @@ views.settings = (el, arg) => {
         <div class="setting-d">The low latency window: the picture scaled up to the window's size with a bicubic filter
         (Catmull-Rom) instead of bilinear, so it stays crisp on a big screen instead of going soft. Only the lines that just
         changed are scaled again, so it costs the graphics chip about the same as before, and nothing on the processor.
-        No delay. Off: bilinear, as before.</div></div>
+        No delay. Off (the default): bilinear.</div></div>
         <input type="checkbox" class="switch" data-s="sharp_scaling"></div>
     </div></div>
     <div class="card ${S.state?.dvr?.supported ? '' : 'hidden'}" data-sec="obs" id="dvr-card"><div class="card-h"><h3>DVR</h3><div class="spacer"></div><button class="btn btn-sm" id="dvr-open">Open folder</button></div>
