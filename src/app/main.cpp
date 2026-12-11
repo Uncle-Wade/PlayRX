@@ -18,6 +18,7 @@
 #include <shobjidl.h>
 #include <knownfolders.h>
 #include <io.h>  // _commit
+#include <mmsystem.h>  // timeBeginPeriod (an adapter's bring-up: start_open)
 #else
 // macOS / Linux: the engine loop under Win32's names, Unix process / path calls; macOS also the Cocoa bits
 // (mac_window.mm). Linux: the app window on a desktop (WebKitGTK, ARX_LINUX_WINDOW), headless on a Pi / as the service.
@@ -1540,15 +1541,24 @@ void refresh_adapters() {
     std::vector<arx::AdapterInfo> list;
     if (asked > 0) {
       // the switched adapters drop off the bus and come back as SuperSpeed devices on a new port number; on
-      // some controllers that takes well over 4 s. Wait until they are all back (or ~12 s), then list.
+      // some controllers that takes well over 4 s. Wait until they are all back (or ~12 s), then list. They are
+      // opened at once after this (no settling of their own), so the last of them must have been back for 1 s:
+      // one opened the moment the wait ended never got its firmware running (Play RX 0.9.5.0, 2026-12-11: stuck
+      // 30 s, then it dropped off the bus again).
+      int back_at = -1;
       for (int i = 0; i < 24; i++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         list = arx::list_adapters();
-        if (i >= 3 && list.size() >= before) break;
+        if (list.size() < before) back_at = -1;
+        else if (back_at < 0) back_at = i;
+        if (i >= 3 && back_at >= 0 && i - back_at >= 2) break;
       }
       log += "adapters back after the USB 3 switch: " + std::to_string(list.size()) + " of " + std::to_string(before) + "\n";
     } else {
-      list = arx::list_adapters();
+      // the same list the switch looked at: an adapter that came on the bus a moment after it (at USB 2) is left to
+      // the next pass, which switches it first, instead of being opened here just before it drops off for its switch
+      // (each try then failed "adapter not found" and put the pilot's next one off)
+      list = now_list;
     }
     {
       std::lock_guard<std::mutex> l(g_app.adapters_m);
@@ -1570,11 +1580,21 @@ void start_open(Rx &rx, const arx::AdapterInfo &a, kp::FrameSink sink, int which
   const int bus = a.bus;
   const std::string port = a.port;
   rx.opener = std::thread([&rx, bus, port, which] {
+#ifdef _WIN32
+    // Windows ends a sleep at its next timer tick, 15.6 ms by default, and the adapter's bring-up waits a few hundred
+    // microseconds thousands of times (each firmware table batch: 20 polls of the H2C queue, ~0.25 s a batch at
+    // 15.6 ms ticks; calibrations; the firmware's boot): opens took ~10 s (Play RX 0.9.5.0), where 2.3-2.8 s had been
+    // seen before. 1 ms ticks while an adapter is being opened (the low latency window asks for them too), then back.
+    timeBeginPeriod(1);
+#endif
     try {
       rx.radio->open(bus, port);
     } catch (const std::exception &e) {
       rx.error = e.what();
     }
+#ifdef _WIN32
+    timeEndPeriod(1);
+#endif
     rx.opening = false;
     PostMessage(g_engine, WM_APP_OPENED, static_cast<WPARAM>(which), 0);
   });
