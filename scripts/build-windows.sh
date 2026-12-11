@@ -50,11 +50,15 @@ ctest --test-dir build -L playrx -LE slow --output-on-failure || die "Play RX's 
 
 step "5/5 run\\"
 RUN="$ROOT/run"
-# Play RX or its simulator, started from run\: their process ids
+# Play RX or its simulator, started from run\: their Windows process ids. MSYS2's own ps -W lists every Windows
+# process with its full path (status, pid, ppid, pgid, winpid, ..., path); no PowerShell, which can hang when an
+# MSYS2 script starts it
 run_pids() {
-  local d
-  d=$(cygpath -w "$RUN" | sed "s/'/''/g")
-  powershell.exe -NoProfile -NonInteractive -Command "Get-Process PlayRX,PlayRX_sim -ErrorAction SilentlyContinue | Where-Object { \$_.Path -and \$_.Path.StartsWith('$d\\', [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { \$_.Id }" 2>/dev/null | tr -d '\r'
+  ps -W 2>/dev/null | RUNW=$(cygpath -w "$RUN") RUNU=$(cygpath -u "$RUN") awk '
+    BEGIN { w = tolower(ENVIRON["RUNW"]); u = tolower(ENVIRON["RUNU"]) }
+    { l = tolower($0)
+      if (index(l, w "\\playrx.exe") || index(l, w "\\playrx_sim.exe") ||
+          index(l, u "/playrx.exe") || index(l, u "/playrx_sim.exe")) { split(substr($0, 2), f, " "); print f[4] } }'
 }
 pids=$(run_pids)
 if [ -n "$pids" ]; then
@@ -65,7 +69,8 @@ if [ -n "$pids" ]; then
   sleep 1
 fi
 mkdir -p "$RUN/web"
-cp build/PlayRX.exe build/PlayRX_sim.exe build/gen_testsignal.exe "$RUN/"
+cp build/PlayRX.exe build/PlayRX_sim.exe build/gen_testsignal.exe "$RUN/" ||
+  die "could not copy into run\\: close the Play RX running from there, then run this again"
 cp -r web/. "$RUN/web/"
 for f in build/*.dll; do cp "$f" "$RUN/"; done
 # the DLLs from MSYS2 (and the patched libusb) the programs need
