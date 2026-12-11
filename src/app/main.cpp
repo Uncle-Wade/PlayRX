@@ -89,6 +89,7 @@ bool g_headless = true;
 #include "feed_server.h"
 #include "perf.h"
 #include "keep_awake.h"
+#include "stderr_log.h"
 #include "watchdog.h"
 #include "log.h"
 #include "radio.h"
@@ -533,6 +534,7 @@ struct App {
   std::mutex adapters_m;
   std::vector<arx::AdapterInfo> adapters, adapters_new;
   std::string adapters_log;
+  bool adapters_new_switched = false;  // adapters_new came after a USB 3 switch and its wait (they have settled)
   std::thread usb_thread;
   std::atomic<bool> usb_busy{false};
 
@@ -1465,6 +1467,24 @@ void node_apply() {
 }
 
 // ---------------------------------------------------------------- adapters and radios
+// Play RX: an adapter is not opened, by a pilot, a spare or the scanner, until it has settled: kSettleMs after it
+// came back on the bus (plugged in again; the first list at start-up and a USB 3 switch, which waits already, do
+// not count), or after its radio lost it at the USB level (rx_state "lost": unplugged, or reset). Opened before,
+// it was slow or failed: on an 8812BU on Windows (2026-12-10) one opened as soon as it was back took 10.7 s, and
+// opens after a USB-level loss failed with "rtw_read: iostream error" after 5-8 s each (25 s without a picture),
+// while every one that went through the USB 3 switch's wait first opened in 2.3-2.8 s.
+constexpr int64_t kSettleMs = 2000;
+std::map<std::string, int64_t> g_settle_until;  // adapter id: not opened before this (now_ms)
+bool adapter_settled(const std::string &id) {
+  const auto it = g_settle_until.find(id);
+  return it == g_settle_until.end() || now_ms() >= it->second;
+}
+void settle_adapter(const std::string &id, const char *why) {
+  if (id.empty()) return;
+  g_settle_until[id] = now_ms() + kSettleMs;
+  KP_LOGI("adapter %s %s: opened once it has settled, in %.1f s", id.c_str(), why, kSettleMs / 1000.0);
+}
+
 std::set<std::string> adapters_in_use() {
   std::set<std::string> u;
   for (int i = 1; i <= kMaxSlots; i++)
@@ -1477,7 +1497,7 @@ std::set<std::string> adapters_in_use() {
 const arx::AdapterInfo *free_adapter(int for_slot = 0) {
   const auto used = adapters_in_use();
   for (const auto &a : g_app.adapters)
-    if (!used.count(a.id()) && !pinned_by_other(a.id(), for_slot)) return &a;
+    if (!used.count(a.id()) && !pinned_by_other(a.id(), for_slot) && adapter_settled(a.id())) return &a;
   return nullptr;
 }
 const arx::AdapterInfo *adapter_by_id(const std::string &id) {
@@ -1536,6 +1556,7 @@ void refresh_adapters() {
       std::lock_guard<std::mutex> l(g_app.adapters_m);
       g_app.adapters_new = std::move(list);
       g_app.adapters_log = log;
+      g_app.adapters_new_switched = asked > 0;
     }
     PostMessage(g_engine, WM_APP_ADAPTERS, 0, 0);
   });
@@ -1682,7 +1703,7 @@ void assign_adapters() {
     if (warm_into(i)) continue;  // a running spare first: no bring-up wait
     if (!g_pin[i].empty()) {  // its chosen adapter only: wait while it is not plugged in or still busy
       const arx::AdapterInfo *a = adapter_by_id(g_pin[i]);
-      if (!a || adapters_in_use().count(a->id())) continue;
+      if (!a || adapters_in_use().count(a->id()) || !adapter_settled(a->id())) continue;
       KP_LOGI("pilot %d (%s): its chosen adapter %s", i, s->name.c_str(), adapter_label(a->id()).c_str());
       s->sink->store(i);
       start_open(s->rx, *a, frame_sink(s->sink), i, line_sink(s->sink));
@@ -1966,10 +1987,15 @@ void poll_status() {
   lowlat_tick();
 #endif
   capture_tick();
-  // look for newly plugged (or unplugged) adapters every 5 s: there is no USB hotplug notice on Windows here
+  // look for newly plugged (or unplugged) adapters every 5 s: there is no USB hotplug notice on Windows here.
+  // Play RX: every second while a pilot is reconnecting (its adapter lost, or given up after a fault, and not
+  // streaming again yet): a replugged adapter was otherwise found up to 5 s late.
   static int64_t next_scan = 0;
   if (now_ms() >= next_scan) {
-    next_scan = now_ms() + 5000;
+    bool reconnecting = false;
+    for (int i = 1; i <= kMaxSlots && !reconnecting; i++)
+      reconnecting = g_app.slots[i] && active(i) && g_app.slots[i]->rx.reconnecting;
+    next_scan = now_ms() + (reconnecting ? 1000 : 5000);
     refresh_adapters();  // no-op while one is still running
   }
   wsdr::set_usb3_recovery(g_settings.usb3_recovery);  // read by each receiver at its next stream start
@@ -1993,7 +2019,8 @@ void poll_status() {
       if (st == "lost" || st == "error") {
         const int64_t wait = reopen_delay_ms(s->rx.reopens);
         KP_LOGW("pilot %d: adapter %s %s, releasing it (opened again in %.2f s)", i, s->rx.adapter.c_str(), st.c_str(),
-                wait / 1000.0);
+                (st == "lost" ? std::max(wait, kSettleMs) : wait) / 1000.0);
+        if (st == "lost") settle_adapter(s->rx.adapter, "lost at the USB level");
         release(s->rx);
         s->rx.retry_ms = now_ms() + wait;
         s->rx.reopens++;
@@ -3025,11 +3052,23 @@ LRESULT CALLBACK engine_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     g_app.usb_busy = false;
     std::string log, ids_before, ids_after;
     for (const auto &a : g_app.adapters) ids_before += a.id() + (a.superspeed ? "/3 " : "/2 ");
+    std::set<std::string> had;
+    for (const auto &a : g_app.adapters) had.insert(a.id());
+    bool switched = false;
     {
       std::lock_guard<std::mutex> l(g_app.adapters_m);
       g_app.adapters = g_app.adapters_new;
       log.swap(g_app.adapters_log);
+      switched = g_app.adapters_new_switched;
     }
+    // Play RX: one back on the bus settles before it is opened (adapter_settled); the first list and adapters
+    // that came through a USB 3 switch (its wait is the settling) are opened at once
+    static bool first_list = true;
+    for (const auto &a : g_app.adapters)
+      if (!had.count(a.id()) && !first_list && !switched) settle_adapter(a.id(), "plugged in");
+    first_list = false;
+    for (auto it = g_settle_until.begin(); it != g_settle_until.end();)
+      it = now_ms() >= it->second ? g_settle_until.erase(it) : std::next(it);
     for (const auto &a : g_app.adapters) ids_after += a.id() + (a.superspeed ? "/3 " : "/2 ");
     std::istringstream ls(log);
     for (std::string line; std::getline(ls, line);) KP_LOGI("%s", line.c_str());
@@ -3231,8 +3270,9 @@ int main(int argc_in, char **argv_in) {
   // Play RX: what goes to stderr kept in radio-log.txt beside log.txt (the last run's in radio-log.prev.txt): the radio
   // libraries' own messages (dropped banks and why, strays, the chip's state at a fault, each open's bring-up) with
   // every log line among them. A GUI program's stderr goes nowhere otherwise, and these were the only record of
-  // why a stream failed. PLAYRX_STDERR=<file> puts it elsewhere. Unbuffered: the stream's messages are rate-limited
-  // (a few a second at most), and a crash keeps every line written before it.
+  // why a stream failed. PLAYRX_STDERR=<file> puts it elsewhere. Each line with the time in front, as in log.txt
+  // (stderr_log.h: through a pipe and a thread of its own); straight into the file, without times, if that cannot
+  // be set up.
   {
     std::filesystem::path ef;
     if (const wchar_t *e = _wgetenv(L"PLAYRX_STDERR"); e && *e) {
@@ -3244,7 +3284,8 @@ int main(int argc_in, char **argv_in) {
       std::filesystem::rename(ef, data_dir() / (g_app.sim ? L"radio-log.sim.prev.txt" : L"radio-log.prev.txt"), ec);
       if (std::filesystem::exists(ef, ec)) ef = data_dir() / L"radio-log.second-copy.txt";  // another Play RX has it
     }
-    if (_wfreopen(ef.wstring().c_str(), L"w", stderr)) std::setvbuf(stderr, nullptr, _IONBF, 0);
+    if (!arx::stderr_log::start(ef.wstring()) && _wfreopen(ef.wstring().c_str(), L"w", stderr))
+      std::setvbuf(stderr, nullptr, _IONBF, 0);
   }
 #endif
 #ifdef __linux__
