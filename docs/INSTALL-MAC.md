@@ -13,7 +13,8 @@ Reckon on 20–30 minutes the first time (mostly downloads), and 2–5 minutes f
 - **macOS 13 Ventura or newer** (Apple menu  → About This Mac).
 - An administrator account (for the Homebrew install).
 - About 3 GB of free disk space for the tools and the build.
-- **RTL8812BU adapters** (TP-Link Archer T4U v3, Cudy AC1300, …) on **USB 3**. On a Mac that usually means a
+- **RTL8812BU adapters** ([which ones](../README.md#hardware): TP-Link Archer T4U v3 or T4U Plus, T3U Plus, Cudy
+  AC1300, …) on **USB 3**. On a Mac that usually means a
   USB‑C to USB‑A adapter or a USB 3 hub: use a **good USB 3 hub**. A marginal hub drops the adapter back to
   USB 2 and the picture stays black (see [Troubleshooting](#black-picture-or-no-packet-within-timeout)).
 - No driver is needed on a Mac: Play RX talks to the adapters directly.

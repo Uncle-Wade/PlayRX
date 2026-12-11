@@ -266,7 +266,12 @@ if ($plan) { Say ("power plan  {0}" -f ($plan -replace '^.*:\s*', '')) }
 
 # ------------------------------------------------------------------------------------------------- the adapters
 Section 'RTL8812BU adapters'
-$ids = @(@{ Vid = 0x0BDA; Pid = 0xB812; Name = 'RTL8812BU (Realtek id)' }, @{ Vid = 0x2357; Pid = 0x0115; Name = 'RTL8812BU (TP-Link Archer T4U v3 id)' })
+$ids = @(
+  @{ Vid = 0x0BDA; Pid = 0xB812; Name = 'RTL8812BU (Realtek id)' },
+  @{ Vid = 0x2357; Pid = 0x0115; Name = 'RTL8812BU (TP-Link Archer T4U v3 / T4U Plus id)' },
+  @{ Vid = 0x2357; Pid = 0x012D; Name = 'RTL8812BU (TP-Link Archer T3U id)' },
+  @{ Vid = 0x2357; Pid = 0x0138; Name = 'RTL8812BU (TP-Link Archer T3U Plus id)' }
+)
 $scan = @()
 if ('PlayRxUsbProbe' -as [type]) { try { $scan = [PlayRxUsbProbe]::Scan() } catch { Say "(the USB speed check failed: $_)" } }
 $any = $false

@@ -53,11 +53,11 @@ else
     [ -f "$d/idVendor" ] || continue
     id="$(cat "$d/idVendor"):$(cat "$d/idProduct")"
     case $id in
-      0bda:b812 | 2357:0115)
+      0bda:b812 | 2357:0115 | 2357:012d | 2357:0138)
         found=1
         drv=$(basename "$(readlink -f "$d"/*:1.0/driver 2>/dev/null)" 2>/dev/null)
         speed=$(cat "$d/speed")
-        say "$id  $(basename "$d")  USB link $speed Mbit/s ($( [ "$speed" -ge 5000 ] && echo 'USB 3' || echo 'USB 2: fine at 20 MS/s; 40 MS/s needs USB 3')), kernel driver: ${drv:-none (good: Play RX talks to it through libusb)}"
+        say "$id  $(basename "$d")  USB link $speed Mbit/s ($( [ "$speed" -ge 5000 ] && echo 'USB 3' || echo 'USB 2: too slow for video, needs USB 3')), kernel driver: ${drv:-none (good: Play RX talks to it through libusb)}"
         ;;
     esac
   done

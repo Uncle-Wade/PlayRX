@@ -15,8 +15,8 @@ Reckon on 10 minutes on a PC (20–30 on a Raspberry Pi) the first time.
   but less tested. Older systems (Ubuntu 20.04, Debian 11) have a compiler and CMake that are too old.
 - `sudo` rights (the script asks for your password for the system parts).
 - About 2 GB of free disk space, and an internet connection for the packages.
-- **RTL8812BU adapters** (TP-Link Archer T4U v3, Cudy AC1300, …) on **USB 3** ports (usually blue). At USB 2 the
-  picture stays black.
+- **RTL8812BU adapters** ([which ones](../README.md#hardware): TP-Link Archer T4U v3 or T4U Plus, T3U Plus, Cudy
+  AC1300, …) on **USB 3** ports (usually blue). At USB 2 the picture stays black.
 - **Raspberry Pi:** a **Pi 5** is recommended. A Pi 4 manages **one** adapter at best (its CPU is the limit),
   and it needs good cooling. Use the blue USB 3 ports.
 
@@ -188,7 +188,7 @@ kepyur. Use **`playrx-source-<version>.tar.gz`** from the release, or `git clone
 ### No adapter listed
 1. Is it on the USB bus?
    ```bash
-   lsusb | grep -iE "0bda:b812|2357:0115"
+   lsusb | grep -iE "0bda:b812|2357:(0115|012d|0138)"
    ```
    Nothing: cable, hub or port, or it is not an RTL8812BU (an RTL8812AU shows `0bda:8812` and doesn't work).
 2. Has a Wi-Fi driver taken it?

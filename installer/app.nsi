@@ -38,7 +38,7 @@ VIAddVersionKey "LegalCopyright" "GPL-2.0"
 !else
   !define DRIVER_TEXT "Each needs the WinUSB driver, set with Zadig (zadig.akeo.ie) for every USB port it is plugged into: Options > List All Devices, pick the adapter, WinUSB, Replace Driver."
 !endif
-!define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCT} ${VERSION}.$\r$\n$\r$\nUSB adapters: RTL8812BU Wi-Fi adapters (for example TP-Link Archer T4U v3, Cudy AC1300). ${DRIVER_TEXT}$\r$\n$\r$\nClose ${PRODUCT} if it is running, then click Next."
+!define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCT} ${VERSION}.$\r$\n$\r$\nUSB adapters: RTL8812BU Wi-Fi adapters (for example TP-Link Archer T4U v3 or T4U Plus, Archer T3U Plus, Cudy AC1300). ${DRIVER_TEXT}$\r$\n$\r$\nClose ${PRODUCT} if it is running, then click Next."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${PRODUCT}"
 !insertmacro MUI_PAGE_WELCOME

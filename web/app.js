@@ -614,7 +614,7 @@ views.adapters = el => {
         <button class="btn btn-sm btn-primary" id="scan">Scan the bands</button></div>
         <div class="card-b flush"><table class="table"><thead><tr><th>Channel</th><th class="r">MHz</th><th>Video</th><th class="r">SNR</th><th></th></tr></thead><tbody id="found"></tbody></table></div></div>
     </div><div class="card"><div class="card-h"><h3>Setting up an adapter</h3></div><div class="card-b hint" style="line-height:1.7">
-      <b style="color:var(--text)">RTL8812BU only</b> (e.g. TP-Link Archer T4U v3). Plug it into a <b style="color:var(--text)">USB 3</b> port, at most two per USB controller.<br><br>
+      <b style="color:var(--text)">RTL8812BU only</b> (e.g. TP-Link Archer T4U v3 or T4U Plus, Archer T3U Plus, Cudy AC1300; not the T3U Nano, it is USB 2 only). Plug it into a <b style="color:var(--text)">USB 3</b> port, at most two per USB controller.<br><br>
       It needs the <b style="color:var(--text)">WinUSB</b> driver, which the installer sets up for any USB port. Adapter plugged in but not listed (Windows Update can put the Wi-Fi driver back)? Start menu → <b style="color:var(--text)">Play RX - Set up adapters</b>, then Rescan USB. Without the installer: Zadig → Options → List All Devices, pick the adapter, WinUSB, Replace Driver, again for each USB port.<br><br>
       Antenna 1 (path A) feeds the picture; with Diversity on (Settings → Receivers) antenna 2 (path B) joins it.<br><br>
       <b style="color:var(--text)">Names</b> (e.g. "Desk left") make the adapter picker on the Feeds page easy to read. Windows tells adapters apart only by

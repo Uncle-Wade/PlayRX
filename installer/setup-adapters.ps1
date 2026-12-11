@@ -22,10 +22,13 @@ param([switch]$Quiet, [switch]$Restore)
 
 $ErrorActionPreference = 'Continue'
 
-# The adapters Play RX supports (RTL8812BU): Realtek's own ID (Cudy AC1300 and most others), TP-Link Archer T4U v3
+# The adapters Play RX supports (RTL8812BU): Realtek's own ID (Cudy AC1300 and most others) and TP-Link's. Keep this
+# list the same as the IDs the app opens (wifi-sdr's model_pid in receiver.h)
 $Adapters = @(
   @{ Vid = '0BDA'; Prod = 'B812'; Name = 'RTL8812BU' },
-  @{ Vid = '2357'; Prod = '0115'; Name = 'TP-Link Archer T4U v3' }
+  @{ Vid = '2357'; Prod = '0115'; Name = 'TP-Link Archer T4U v3 / T4U Plus' },
+  @{ Vid = '2357'; Prod = '012D'; Name = 'TP-Link Archer T3U' },
+  @{ Vid = '2357'; Prod = '0138'; Name = 'TP-Link Archer T3U Plus' }
 )
 # any of their hardware IDs, as written in an INF or a device instance ID (case does not matter to -match)
 $IdCore = 'VID_(?:' + (($Adapters | ForEach-Object { $_.Vid + '&PID_' + $_.Prod }) -join '|') + ')(?![0-9A-Fa-f])'

@@ -97,13 +97,24 @@ The kepyur changes are in [patches/](patches/README.md).
 
 ## Hardware
 
-- **Adapters:** RTL8812BU dongles. Known to work: **TP-Link Archer T4U v3** (USB id `2357:0115`), **Cudy AC1300**,
-  and Realtek's own id (`0bda:b812`). The RTL8812AU (T4U v1/v2, many AC1200 sticks), Wi-Fi 6/7 dongles and combo
-  Wi-Fi/Bluetooth dongles do **not** work.
+**Adapters:** RTL8812BU USB dongles (the store links are not affiliate links).
+
+| Adapter | USB id | Status | Where to buy |
+|---|---|---|---|
+| **TP-Link Archer T4U v3** | `2357:0115` | Works (Play RX was developed with it) | |
+| **TP-Link Archer T4U Plus** | `2357:0115` | Should work: the same chip and USB id as the T4U v3. Two 5 dBi antennas (fixed) on a stand, with a 1 m USB 3 cable | [Amazon US](https://www.amazon.com/dp/B08KHV7H1S) |
+| **Cudy AC1300** (WU1300S) | `0bda:b812` | Works | [Amazon US](https://www.amazon.com/dp/B084FS7BWF), [Amazon UK](https://www.amazon.co.uk/dp/B084DNWSXK) |
+| **TP-Link Archer T3U Plus** | `2357:0138` | Works in kepyur (where Play RX's receiver code comes from); not yet tried in Play RX | [Amazon US](https://www.amazon.com/dp/B08D72GSMS) |
+| **TP-Link Archer T3U** | `2357:012d` | Works in kepyur; not yet tried in Play RX. Internal antennas | |
+| Other RTL8812BU dongles with Realtek's own id | `0bda:b812` | Should work | |
+
+- **Not these:** the TP-Link Archer T3U Nano (an RTL8812BU, but USB 2 only), the RTL8812AU (Archer T4U v1, v2
+  and v5, many AC1200 sticks), Wi-Fi 6/7 dongles and combo Wi-Fi/Bluetooth dongles. TP-Link reuses a model name
+  across hardware versions with different chips: check the version on the box, or the USB id once it is plugged in
+  (Windows: Device Manager → the adapter → Properties → Details → Hardware Ids, e.g. `VID_2357&PID_0115`).
 - **USB 3**, one port per adapter. At USB 2 an adapter cannot stream fast enough for video. Each needs about
   160 MB/s, so plan on at most about two adapters per USB 3 controller. On a Mac or with a hub, use a good
   USB 3 hub: a marginal one drops the adapter back to USB 2 (a black picture).
-- Tested with Cudy AC1300 - UK Amazon (No affiliate link) https://www.amazon.co.uk/dp/B084DNWSXK
 
 ## Slower PCs (Intel N100, Celeron, older laptops)
 
