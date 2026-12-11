@@ -1,45 +1,40 @@
 @echo off
-rem Sets the WinUSB driver on the RTL8812BU USB Wi-Fi adapters plugged in now, so Play RX can use
-rem them as receivers (the adapter stops working as Wi-Fi). Uses libwdi's wdi-simple (the library behind Zadig).
-rem   setup-adapters.cmd          from the Start menu: asks for admin rights, shows what it did
-rem   setup-adapters.cmd /quiet   from setup (already admin): exit code 0 if an adapter was set up
+rem Puts the RTL8812BU USB Wi-Fi adapters on the WinUSB driver so Play RX can use them as receivers (they stop working
+rem as Wi-Fi), and keeps them on it in every USB port. The work is in setup-adapters.ps1 (see there for why).
+rem   setup-adapters.cmd            from the Start menu: asks for administrator rights, shows what it did
+rem   setup-adapters.cmd /quiet     from setup (already administrator): exit code 0 adapters ready, 1 none plugged in,
+rem                                 2 not administrator, 3 an adapter is not on WinUSB
+rem   setup-adapters.cmd /restore   the adapters back to Wi-Fi (Start menu: Play RX - Use adapters as Wi-Fi again)
 setlocal
-set QUIET=
-if /i "%~1"=="/quiet" set QUIET=1
+set "QUIET="
+set "RESTORE="
+for %%a in (%*) do (
+  if /i "%%~a"=="/quiet" set "QUIET=1"
+  if /i "%%~a"=="/restore" set "RESTORE=1"
+)
+set "OPTS="
+if defined QUIET set "OPTS=-Quiet"
+if defined RESTORE set "OPTS=%OPTS% -Restore"
 
 net session >nul 2>&1
 if errorlevel 1 (
   if defined QUIET exit /b 2
-  echo Asking for administrator rights to install the driver...
-  powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+  echo Asking for administrator rights...
+  if defined RESTORE (
+    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -ArgumentList '/restore' -Verb RunAs"
+  ) else (
+    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+  )
   exit /b 0
 )
 
-set WDI="%~dp0wdi-simple.exe"
-set DEST="%TEMP%\play-adapters-driver"
-set OK=0
-rem RTL8812BU: Realtek's own ID (Cudy AC1300 and most others), TP-Link Archer T4U v3
-for %%D in ("0x0bda 0xb812" "0x2357 0x0115") do call :one %%~D
+rem the 64-bit PowerShell, also when started from the 32-bit installer (Sysnative exists only for 32-bit programs)
+set "PS=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if exist "%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe" set "PS=%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-adapters.ps1" %OPTS%
+set RC=%errorlevel%
 if not defined QUIET (
-  echo.
-  if %OK%==1 (echo Done: the adapters above now use WinUSB. Unplug and replug them, then start Play RX.) else (echo No RTL8812BU adapter was found. Plug the adapters in, then run this again.)
   echo.
   pause
 )
-if %OK%==1 exit /b 0
-exit /b 1
-
-:one
-set VID=%1
-set PID=%2
-if not defined QUIET echo Setting up %VID%:%PID% ...
-if defined QUIET (
-  %WDI% --vid %VID% --pid %PID% --type 0 --name "RTL8812BU (Play RX receiver)" --manufacturer "Play RX" --inf rtl8812bu_winusb.inf --dest %DEST% --silent
-) else (
-  %WDI% --vid %VID% --pid %PID% --type 0 --name "RTL8812BU (Play RX receiver)" --manufacturer "Play RX" --inf rtl8812bu_winusb.inf --dest %DEST% --progressbar
-)
-if not errorlevel 1 if errorlevel 0 (
-  set OK=1
-  if not defined QUIET echo   %VID%:%PID%: WinUSB installed
-)
-exit /b 0
+exit /b %RC%

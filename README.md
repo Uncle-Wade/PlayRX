@@ -129,12 +129,15 @@ Windows 10 or 11, 64-bit, with the Microsoft Edge WebView2 Runtime (part of Wind
 1. Download `PlayRX-Setup-<version>.exe` from [Releases](../../releases).
 2. Run it. The installer isn't code-signed, so Windows SmartScreen may say *Windows protected your PC*: click
    **More info → Run anyway**.
-3. Plug the adapters in **before** installing and leave **Set up the USB adapters now** ticked. Play RX drives
+3. Plug the adapters in **before** installing and leave **Set up the USB adapters** ticked. Play RX drives
    the adapters itself through libusb, so they need Windows' generic **WinUSB** driver instead of their Wi-Fi
-   driver. The installer sets that up for every RTL8812BU plugged in. A new adapter later: Start menu →
-   **Play RX - Set up adapters**. (By hand instead: [Zadig](https://zadig.akeo.ie/) → Options → List All Devices,
-   pick the adapter, WinUSB, Replace Driver.) An adapter set to WinUSB no longer works as a Wi-Fi card until its
-   vendor driver is reinstalled in Device Manager.
+   driver. The installer puts every RTL8812BU on WinUSB and takes the adapters' Wi-Fi driver out of Windows'
+   driver store (backed up), so they stay on WinUSB in any USB port. Windows makes a new device for each port an
+   adapter is plugged into, and for the switch to USB 3, and would otherwise give each one the Wi-Fi driver again.
+   If Play RX stops listing an adapter that is plugged in (Windows Update can bring the Wi-Fi driver back): Start
+   menu → **Play RX - Set up adapters**. To use the adapters as Wi-Fi cards again: Start menu → **Play RX - Use
+   adapters as Wi-Fi again** (uninstalling offers it too). By hand instead: [Zadig](https://zadig.akeo.ie/) →
+   Options → List All Devices, pick the adapter, WinUSB, Replace Driver, again for each USB port.
 4. Start Play RX, add a feed per transmitter on the **Feeds** page, and the pictures appear on **Live**.
 
 Settings, feeds and adapter names are kept in `%APPDATA%\Play RX`. Uninstalling leaves them.

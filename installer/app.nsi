@@ -34,9 +34,9 @@ VIAddVersionKey "LegalCopyright" "GPL-2.0"
 
 !define MUI_ABORTWARNING
 !ifdef DRIVER
-  !define DRIVER_TEXT "They need the WinUSB driver, which setup can install for the adapters plugged in now; you can run it again later from the Start menu (${PRODUCT} - Set up adapters)."
+  !define DRIVER_TEXT "They need the WinUSB driver: setup installs it (plug the adapters in first) and takes their Wi-Fi driver off this PC, so they keep WinUSB in any USB port. They then work only with ${PRODUCT}: Start menu > ${PRODUCT} - Use adapters as Wi-Fi again undoes it."
 !else
-  !define DRIVER_TEXT "Each needs the WinUSB driver, set once per adapter with Zadig (zadig.akeo.ie): Options > List All Devices, pick the adapter, WinUSB, Replace Driver."
+  !define DRIVER_TEXT "Each needs the WinUSB driver, set with Zadig (zadig.akeo.ie) for every USB port it is plugged into: Options > List All Devices, pick the adapter, WinUSB, Replace Driver."
 !endif
 !define MUI_WELCOMEPAGE_TEXT "This installs ${PRODUCT} ${VERSION}.$\r$\n$\r$\nUSB adapters: RTL8812BU Wi-Fi adapters (for example TP-Link Archer T4U v3, Cudy AC1300). ${DRIVER_TEXT}$\r$\n$\r$\nClose ${PRODUCT} if it is running, then click Next."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
@@ -72,6 +72,7 @@ Section "${PRODUCT}" SecApp
   CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\${EXE}"
   !ifdef DRIVER
     CreateShortcut "$SMPROGRAMS\${PRODUCT} - Set up adapters.lnk" "$INSTDIR\driver\setup-adapters.cmd" "" "$INSTDIR\${EXE}"
+    CreateShortcut "$SMPROGRAMS\${PRODUCT} - Use adapters as Wi-Fi again.lnk" "$INSTDIR\driver\setup-adapters.cmd" "/restore"
   !endif
 
   ; Windows Firewall: let other devices reach the app (phones, feed nodes on TCP 8090, their UDP 8091 announcements).
@@ -103,13 +104,20 @@ Section "${PRODUCT}" SecApp
 SectionEnd
 
 !ifdef DRIVER
-Section "Set up the USB adapters now (WinUSB driver)" SecDriver
-  ; libwdi's wdi-simple: WinUSB for every RTL8812BU adapter plugged in now (needs admin: setup has it)
-  DetailPrint "Installing the WinUSB driver for the adapters plugged in..."
+Var IsUpdate
+Section "Set up the USB adapters (WinUSB driver)" SecDriver
+  ; setup-adapters.cmd (needs admin: setup has it): WinUSB for the RTL8812BU adapters plugged in now and, with their
+  ; Wi-Fi driver out of the driver store, in any USB port later. It does only what is missing, so it runs on updates
+  ; too, where it also clears a Wi-Fi driver that Windows Update brought back.
+  DetailPrint "Setting up the WinUSB driver for the adapters..."
   nsExec::ExecToLog '"$SYSDIR\cmd.exe" /c ""$INSTDIR\driver\setup-adapters.cmd" /quiet"'
   Pop $0
-  ${If} $0 != 0
-    MessageBox MB_ICONINFORMATION "No adapter was set up (none plugged in?). Plug them in and run Start menu > ${PRODUCT} - Set up adapters." /SD IDOK
+  ${If} $0 == 1
+    ${If} $IsUpdate != 1
+      MessageBox MB_ICONINFORMATION "No adapter is plugged in. The driver is ready for them: plug them into USB 3 ports. If ${PRODUCT} does not list one, run Start menu > ${PRODUCT} - Set up adapters." /SD IDOK
+    ${EndIf}
+  ${ElseIf} $0 != 0
+    MessageBox MB_ICONEXCLAMATION "An adapter could not be set up (code $0). Unplug it, plug it back in, then run Start menu > ${PRODUCT} - Set up adapters.$\r$\n$\r$\nLog: %ProgramData%\${PRODUCT}\setup-adapters.log" /SD IDOK
   ${EndIf}
 SectionEnd
 !endif
@@ -123,11 +131,11 @@ Function .onInit
   SetRegView 64
   SetShellVarContext all
   !ifdef DRIVER
-    ; an update (already installed): the adapters already have their driver, so the driver step starts unticked
-    ; (tick it to set up a new adapter; or Start menu > ${PRODUCT} - Set up adapters at any time)
+    ; an update (already installed): the driver step stays ticked (it only fixes what is missing), but does not
+    ; say "no adapter plugged in"
     ReadRegStr $0 HKLM "Software\${PRODUCT}" "InstallDir"
     ${If} $0 != ""
-      SectionSetFlags ${SecDriver} 0
+      StrCpy $IsUpdate 1
     ${EndIf}
   !endif
 FunctionEnd
@@ -137,6 +145,13 @@ Section "Uninstall"
   SetShellVarContext all
   ; the virtual cameras (registered for the user by the app at every start): unregister before the DLL goes
   ExecWait '"$SYSDIR\regsvr32.exe" /s /u /n /i "$INSTDIR\PlayLeagueCam.dll"'
+  ; the adapters can go back to their Wi-Fi driver (a silent uninstall leaves them on WinUSB)
+  ${If} ${FileExists} "$INSTDIR\driver\setup-adapters.cmd"
+  ${AndIf} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION "Put the RTL8812BU adapters back on their Wi-Fi driver?$\r$\n$\r$\nNo: they stay set up for ${PRODUCT}." /SD IDNO IDYES`
+    DetailPrint "Putting the adapters back on their Wi-Fi driver..."
+    nsExec::ExecToLog '"$SYSDIR\cmd.exe" /c ""$INSTDIR\driver\setup-adapters.cmd" /quiet /restore"'
+    Pop $0
+  ${EndIf}
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\NOTICE.txt"
@@ -147,6 +162,7 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\${PRODUCT}.lnk"
   Delete "$SMPROGRAMS\${PRODUCT} - Set up adapters.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT} - Use adapters as Wi-Fi again.lnk"
   Delete "$DESKTOP\${PRODUCT}.lnk"
   nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${PRODUCT}"'
   DeleteRegKey HKLM "${UNKEY}"
