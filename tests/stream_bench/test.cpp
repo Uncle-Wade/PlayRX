@@ -6,6 +6,7 @@
 #include <cstring>
 #include <functional>
 #include <set>
+#include <initializer_list>
 #include <string>
 #include "stream88xx.h"
 #include "bulkin88xx.h"
@@ -30,6 +31,7 @@ struct Fault {
 };
 
 std::function<Fault(uint32_t)> g_fault;
+int g_rate_sel = 1; // 1: 40 MS/s, 2: 20 MS/s (the bench runs every case at both)
 uint32_t g_seq = 0, g_skipped = 0, g_total = 0;
 std::atomic<bool> g_stop{false};
 
@@ -60,7 +62,7 @@ fake::Pkt trailer_pkt(uint32_t seq, const Fault &f, bool early_bit) {
     p.b[2] |= 0x80;
   p.b.resize(24 + kPayload);
   TrailerStamps ts{};
-  const uint32_t period5 = 1024; // 40 MS/s
+  const uint32_t period5 = 512u << g_rate_sel; // a bank's period in 5 MHz ticks
   ts.seq = seq;
   ts.target5 = 5000000u + seq * period5;
   ts.start5 = ts.target5 + (f.late ? 30000 : 2);
@@ -110,7 +112,7 @@ Result run(uint32_t banks, std::function<Fault(uint32_t)> fault, int live_igi = 
   g_stop = false;
   Session s;
   StreamCfg c;
-  c.la.rate_sel = 1;
+  c.la.rate_sel = g_rate_sel;
   c.la.igi = 40;
   c.depth = 768;
   std::atomic<int> igi{live_igi};
@@ -136,8 +138,8 @@ void check(const char *name, bool ok, const Result &r) {
 }
 } // namespace
 
-int main() {
-  const uint32_t N = 6000; // ~1.2 s at 40 MS/s
+int run_all() {
+  const uint32_t N = 6000; // ~1.2 s at 40 MS/s, ~2.5 s at 20
   Result r;
 
   r = run(N, nullptr);
@@ -147,7 +149,7 @@ int main() {
   check("parts' stamps never written (0012)", r.error.empty() && r.delivered == N, r);
 
   r = run(N, [](uint32_t s) { Fault f; f.late = s >= 1000 && s < 1120; return f; });
-  check("a 24 ms host pause: 120 late banks in a row (0013)", r.error.empty() && r.delivered == N - 120, r);
+  check("a host pause: 120 late banks in a row (0013; 24 ms at 40 MS/s, 49 at 20)", r.error.empty() && r.delivered == N - 120, r);
 
   r = run(N, [](uint32_t s) { Fault f; f.late = s >= 100 && s % 40 < 6; return f; });
   check("6 late banks in every 40, all run long (0013)", r.error.empty() && r.mid_drops > 0, r);
@@ -188,6 +190,15 @@ int main() {
   });
   check("live gain: a timeout ends the run, no 16 retries (0016)", !r.error.empty() && r.gain_retries == 0, r);
 
+  return 0;
+}
+
+int main() {
+  for (int rs : {1, 2}) {
+    g_rate_sel = rs;
+    std::printf("=== %d MS/s\n", 80 >> rs);
+    run_all();
+  }
   std::printf("\n%s: %d failed\n", g_fails ? "FAILED" : "all passed", g_fails);
   return g_fails ? 1 : 0;
 }
