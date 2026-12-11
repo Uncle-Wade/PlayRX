@@ -213,11 +213,21 @@ private:
   // DSP thread.
   int _auto_rate = 0;
   int64_t _auto_changed_ms = 0, _auto_busy_ms = 0, _auto_q_since_ms = 0;
-  std::atomic<int> _auto_rate_now{0};
-  void auto_rate_tick(size_t queued, bool dropped);
+  // back a step after this long under 45 % busy: kAutoHoldMs, doubled while a step up doesn't last (auto_rate_tick)
+  static constexpr int kAutoHoldMs = 2000;
+  int _auto_hold_ms = kAutoHoldMs;
+  int64_t _auto_up_ms = INT64_MIN / 2;  // when it last stepped up
+  // Keep up on a busy PC, Skip late pictures: while the decoding thread is behind, the fields that begin are left
+  // out (PictureOpts::rate 3: their samples still tracked), every field again the moment it keeps up
+  bool _skipping = false;
+  int64_t _skip_seen_ms = INT64_MIN / 2;  // the last time fields were being left out (or blocks dropped)
+  std::atomic<int> _auto_rate_now{0};     // 1: 30 fps, 2: one field in four, 3: skipping late pictures (feed's "PC busy")
+  void auto_rate_tick(size_t queued, double bank_s, bool dropped);
 public:
-  // Settings -> Picture -> Keep up on a busy PC (on by default): whether auto_rate_tick may draw fewer fields
-  static void set_auto_fps(bool on);
+  // Settings -> Picture -> Keep up on a busy PC: kAutoFpsOff (every field, whatever the PC can do), kAutoFpsSteps
+  // (the default: 60 -> 30 -> 15 while decoding can't keep up), kAutoFpsSkip (late pictures left out: variable rate)
+  static constexpr int kAutoFpsOff = 0, kAutoFpsSteps = 1, kAutoFpsSkip = 2;
+  static void set_auto_fps(int mode);
 private:
 
   // DSP-thread state

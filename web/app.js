@@ -387,7 +387,7 @@ views.live = (el, arg) => {
       t.querySelector('.tile-msg').textContent = isAway ? 'IN THE LOW LATENCY WINDOW' : weak ? '' : msg;
       const r = raceOf(s.slot);
       const llPill = S.state?.lowlat?.slot === s.slot ? ' <span class="pill pill-accent plain" title="Also in the low latency window">LOW LATENCY</span>' : '';
-      const busy = s.busy > 0 ? ' <span class="pill pill-warn" title="The PC can\'t keep up with decoding every picture just now (on battery, hot, or busy): it draws fewer instead of losing pieces of the signal, and goes back to 60 once it keeps up. Settings → Picture → Keep up on a busy PC">PC busy</span>' : '';
+      const busy = s.busy > 0 ? ' <span class="pill pill-warn" title="The PC can\'t keep up with decoding every picture just now (on battery, hot, or busy): it draws fewer instead of losing pieces of the signal, and draws every picture again once it keeps up. Settings → Picture → Keep up on a busy PC">PC busy</span>' : '';
       const dv = S.state?.dvr, rec = dv?.slots?.[s.slot - 1] || {}, recBtn = t.querySelector('.tile-rec');
       recBtn.hidden = !dv?.supported;
       recBtn.classList.toggle('on', !!rec.on);
@@ -814,11 +814,14 @@ views.settings = (el, arg) => {
         The low latency window always gets every picture.</div></div>
         <select class="select" data-s="battery"><option value="0">Off</option><option value="1">Light</option><option value="2">30 fps</option><option value="3">Max</option></select></div>
       <div class="setting"><div><div class="setting-t">Keep up on a busy PC <span class="pill pill-warn">New</span></div>
-        <div class="setting-d">When the PC can't decode every picture in time (a laptop on battery, hot, or busy with something
-        else), it draws 30 pictures a second instead of 60 (15 if that's still too many) rather than losing pieces of the
-        signal, which tears the picture and makes it lose its place. Back to 60 by itself once the PC keeps up for 10 s; the
-        feed shows <b>PC busy</b> meanwhile. Off: always 60, whatever the PC can do. Never in the low latency window.</div></div>
-        <input type="checkbox" class="switch" data-s="auto_fps"></div>
+        <div class="setting-d">What happens when the PC can't decode every picture in time (a laptop on battery, hot, or busy with
+        something else), rather than losing pieces of the signal, which tears the picture and makes it lose its place.
+        <b>Step down</b> (the default): 30 pictures a second instead of 60 (15 if that's still too many), a steady rate; back to
+        60 a couple of seconds after the PC keeps up again. <b>Skip late pictures</b>: only the pictures it can't finish in
+        time are left out, so you might see 45 or 52 a second for a moment instead of 30; back to every picture the moment it
+        keeps up, though a rate that keeps changing can look less even. The feed shows <b>PC busy</b> meanwhile with either.
+        <b>Off</b>: always 60, whatever the PC can do. Never in the low latency window.</div></div>
+        <select class="select" data-s="auto_fps"><option value="1">Step down</option><option value="2">Skip late pictures</option><option value="0">Off</option></select></div>
       <div class="setting"><div><div class="setting-t">Sharp OSD</div>
         <div class="setting-d">Crisper OSD text. Where the picture is holding still (the OSD, mostly), the lines between each half-picture's
         lines are the real lines from the other half instead of being filled in, so letters and numbers keep their full height detail;

@@ -293,7 +293,7 @@ struct Settings {
   bool steady_lines = true; // line timing as a gear-shifted second-order loop, edges between samples (kp::set_steady_lines)
                             // (no switch for now: always on, see kSteadyLinesSwitch)
   bool two_core = false;    // each feed's pictures built on a thread of their own (Radio::set_more_cores): slower PCs
-  bool auto_fps = true;     // a busy PC: fewer fields drawn while decoding can't keep up (Radio::set_auto_fps)
+  int auto_fps = 1;         // a busy PC (Keep up on a busy PC): 0 off, 1 step down to 30 / 15, 2 skip late pictures (Radio::set_auto_fps)
   int battery = 0;          // battery saver (Settings -> Picture): 0 off, 1 light, 2 30 fps, 3 max (Radio::set_battery)
   bool hd = false;          // HD picture on every feed (Live view's HD button): steady picture, channel filter
   bool sharp_osd = false;   // Sharp OSD (Settings -> Picture): clean colour at sharp edges + still weave (full vertical detail where still)
@@ -744,8 +744,8 @@ void load_settings() {
       if (kSteadyLinesSwitch) g_settings.steady_lines = v == "1";  // (no switch: on, whatever an older version saved)
     } else if (k == "battery") {
       g_settings.battery = std::clamp(std::atoi(v.c_str()), 0, 3);
-    } else if (k == "auto_fps") {
-      g_settings.auto_fps = v == "1";
+    } else if (k == "auto_fps") {  // (0 / 1 from when it was a switch: off / the steps)
+      g_settings.auto_fps = std::clamp(std::atoi(v.c_str()), 0, 2);
     } else if (k == "two_core") {
       g_settings.two_core = v == "1";
     } else if (k == "hd") {
@@ -859,7 +859,7 @@ std::string settings_json() {
   o << "],\"lan\":" << b(s.lan) << ",\"lan_active\":" << b(g_app.lan) << ",\"port\":" << g_feeds.port()
     << ",\"guided\":" << b(s.guided) << ",\"auto_gate\":" << b(s.auto_gate)
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
-    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"filter20\":" << b(s.filter20) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << b(s.auto_fps) << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
+    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"filter20\":" << b(s.filter20) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << s.auto_fps << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on) << ",\"obs_sources\":" << b(s.obs_sources)
     << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"dvr_hevc\":" << b(s.dvr_hevc) << ",\"dvr_quality\":" << s.dvr_quality << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
@@ -910,9 +910,9 @@ void apply_settings(const std::string &body) {
   if (jhas(body, "dvr_hevc")) s.dvr_hevc = jbool(body, "dvr_hevc");
   if (jhas(body, "dvr_quality")) s.dvr_quality = std::clamp(static_cast<int>(jnum(body, "dvr_quality")), 1, 100);
   if (jhas(body, "auto_fps")) {
-    s.auto_fps = jbool(body, "auto_fps");
+    s.auto_fps = std::clamp(static_cast<int>(jnum(body, "auto_fps")), 0, 2);
     kp::Radio::set_auto_fps(s.auto_fps);
-    KP_LOGI("keep up on a busy PC (fewer pictures while decoding can't keep up): %s", s.auto_fps ? "on" : "off");
+    KP_LOGI("keep up on a busy PC: %s", s.auto_fps == 0 ? "off (every picture)" : s.auto_fps == 2 ? "skip late pictures" : "step down to 30 / 15");
   }
   if (jhas(body, "two_core")) {
     s.two_core = jbool(body, "two_core");

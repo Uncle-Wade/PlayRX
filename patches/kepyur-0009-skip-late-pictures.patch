@@ -1,0 +1,28 @@
+diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
+--- a/native/dsp/video.cpp
++++ b/native/dsp/video.cpp
+@@ -749,8 +749,10 @@
+ 
+   // A field begins: strips or not, as the switches say now
+   void begin_field() {
+-    // Play RX battery saver (PictureOpts::rate): whether this field is drawn. Woven frames want both fields.
+-    field_drawn = !o.fields || pic.rate == 0 || (cur_field == 1 && (pic.rate == 1 || (fields_seen / 2) % 2 == 0));
++    // Play RX battery saver (PictureOpts::rate): whether this field is drawn (3: none while it is set). Woven frames
++    // want both fields.
++    field_drawn = !o.fields || pic.rate == 0 ||
++                  (pic.rate != 3 && cur_field == 1 && (pic.rate == 1 || (fields_seen / 2) % 2 == 0));
+     if (!field_drawn) sep.forget();  // (the comb's lines are this field's: none of them drawn)
+     field_strips = o.fields && pic.strips;
+     part_y = 0;
+diff --git a/native/dsp/video.h b/native/dsp/video.h
+--- a/native/dsp/video.h
++++ b/native/dsp/video.h
+@@ -177,6 +177,8 @@
+   // still tracked, so the lock, the levels and the flywheel are as with all of them: what is left out is the picture
+   // work for the fields not drawn (their lines' colour, comb, drawing and pictures, and everything that takes the
+   // pictures after the decoder), and they go to the sink not at all. Takes effect at the next field.
++  // 3: no field drawn while it is set: whoever owns the decoder decides field by field (Play RX's Keep up on a busy
++  // PC, Skip late pictures: the fields that begin while decoding is behind left out).
+   unsigned rate : 2 = 0;
+ };
+ 

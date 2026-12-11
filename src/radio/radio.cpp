@@ -166,9 +166,9 @@ size_t Radio::batch_banks(double fs, size_t bytes) {
 }
 void Radio::set_more_cores(bool on) { g_more_cores = on; }
 namespace {
-std::atomic<bool> g_auto_fps{true};
+std::atomic<int> g_auto_fps{Radio::kAutoFpsSteps};
 }
-void Radio::set_auto_fps(bool on) { g_auto_fps = on; }
+void Radio::set_auto_fps(int mode) { g_auto_fps = mode >= kAutoFpsOff && mode <= kAutoFpsSkip ? mode : kAutoFpsSteps; }
 bool Radio::more_cores() { return g_more_cores.load(std::memory_order_relaxed); }
 
 void Radio::close() {
@@ -442,6 +442,10 @@ void Radio::dsp_loop() {
       _auto_rate = 0;  // (decoding behind: judged afresh)
       _auto_rate_now = 0;
       _auto_q_since_ms = 0;
+      _auto_hold_ms = kAutoHoldMs;
+      _auto_up_ms = INT64_MIN / 2;
+      _skipping = false;
+      _skip_seen_ms = INT64_MIN / 2;
       reset_hdz();
       _live_kind = Kind::Analog;
       _lv_comp_db = _lv_comp_next = 0;
@@ -551,7 +555,8 @@ void Radio::dsp_loop() {
                 _lvl_a_db.load(std::memory_order_relaxed), _lvl_b_db.load(std::memory_order_relaxed),
                 _ac_a_db.load(std::memory_order_relaxed), _ac_b_db.load(std::memory_order_relaxed),
                 _dc_a_db.load(std::memory_order_relaxed), _dc_b_db.load(std::memory_order_relaxed),
-                _auto_rate_now.load() == 1 ? ", behind: 30 fps" : _auto_rate_now.load() == 2 ? ", behind: 1 field in 4" : "");
+                _auto_rate_now.load() == 1 ? ", behind: 30 fps" : _auto_rate_now.load() == 2 ? ", behind: 1 field in 4" :
+                _auto_rate_now.load() == 3 ? ", behind: skipping late pictures" : "");
     }
   }
 }
@@ -762,6 +767,7 @@ void Radio::handle_watch(Bank &b) {
     po.edge_colour = po.still_weave = _osd.load() && bat == 0;
     po.rate = _lowlat.load(std::memory_order_relaxed) ? 0 : bat == 2 ? 1 : bat >= 3 ? 2 : 0;
     po.rate = std::max<unsigned>(po.rate, static_cast<unsigned>(_auto_rate));  // decoding behind (auto_rate_tick)
+    if (_skipping) po.rate = 3;  // Skip late pictures: none drawn while decoding is behind (auto_rate_tick)
     _fe->set_picture(po);
   }
   const int div = _diversity.load();
@@ -858,7 +864,7 @@ void Radio::handle_watch(Bank &b) {
     _dq.push_back(DBlock{_fe, std::move(d), std::move(bad), b.t_s, gap || _dgap, lost_all});
     _dgap = false;
     _dlost = 0;
-    auto_rate_tick(_dq.size(), dropped);
+    auto_rate_tick(_dq.size(), b.fs > 0 ? static_cast<double>(b.data.size() / 8) / b.fs : 0, dropped);
     // battery saver (max): the decoding thread woken once ~5 ms of blocks are in
     if (batching() && _dq.size() < batch_banks(b.fs, b.data.size())) return;
   }
@@ -1132,7 +1138,14 @@ void Radio::decode_loop() {
 // for 0.3 s on end (a burst while the decoder acquires, or at a stream's start, is over far sooner), 90 % busy, or
 // blocks dropped (128 waiting). Never with low latency, nor with Settings -> Keep up on a busy PC off. Then a step
 // to fewer fields drawn (every field -> 30/25 a second -> one in four), at most one step a second; and back a step
-// once it has been under 45 % busy, with no backlog, for 10 s (at the step below that is under ~70-90 %).
+// once it has been under 45 % busy, with no backlog, for the hold (at the step below that is under ~70-90 %): 2 s,
+// so a short spike (another program starting, a window dragged) costs a few seconds, not 10. A PC that can't keep
+// the step above up falls behind again soon after: each time that is within 15 s of stepping up, the hold doubles
+// (4, 8, 16, at most 30 s) so it doesn't swing up and down; after 60 s kept up it is 2 s again.
+// Skip late pictures instead (kAutoFpsSkip): no steps. While over ~10 ms of blocks are waiting (bank_s of signal
+// each; more in the battery saver's batches, which wait ~5 ms on purpose), or blocks were dropped, the fields that
+// begin are left out (they cost only their tracking, so the queue drains), and drawn again once it is down to ~3 ms:
+// a short spike costs the pictures it overlapped, no more, and a PC a little short of 60 shows 45, 52 ...
 // Diversity fall-back: with both antennas in use, a picture lost for kFbLostMs has other ways tried, kFbTryMs each
 // the first time round (kFbTrySlowMs after that, so that a weak signal, slower to acquire, isn't switched away from
 // before it can), in turn until one locks: the setting's own way started afresh with the paths' offset held at 0 (no weights,
@@ -1322,17 +1335,39 @@ void Radio::deaf_watch(int64_t t, bool both) {
   _reopen_req = true;
 }
 
-void Radio::auto_rate_tick(size_t queued, bool dropped) {
+void Radio::auto_rate_tick(size_t queued, double bank_s, bool dropped) {
   const int64_t t = now_ms();
   const float load = _dload_now.load(std::memory_order_relaxed);
+  const int mode = g_auto_fps.load(std::memory_order_relaxed);
   // switched off, or low latency (which wants every field, and drops what is old instead): every field
-  if (!g_auto_fps.load(std::memory_order_relaxed) || _lowlat.load(std::memory_order_relaxed)) {
-    if (_auto_rate != 0) KP_LOGI("radio: every field drawn again (%s)", _lowlat.load() ? "low latency" : "Keep up on a busy PC is off");
+  if (mode == kAutoFpsOff || _lowlat.load(std::memory_order_relaxed)) {
+    if (_auto_rate != 0 || _skipping) KP_LOGI("radio: every field drawn again (%s)", _lowlat.load() ? "low latency" : "Keep up on a busy PC is off");
     _auto_rate = 0;
+    _skipping = false;
     _auto_rate_now.store(0, std::memory_order_relaxed);
     _auto_q_since_ms = 0;
     return;
   }
+  if (mode == kAutoFpsSkip) {
+    if (_auto_rate != 0) {  // (from the steps: every field, and skipping decides from here)
+      _auto_rate = 0;
+      _auto_changed_ms = t;
+    }
+    _auto_q_since_ms = 0;
+    const double behind_ms = queued * bank_s * 1000 - (batching() ? 5.0 : 0.0);
+    if (behind_ms > 10 || dropped) _skipping = true;
+    else if (behind_ms <= 3) _skipping = false;
+    if (_skipping) _skip_seen_ms = t;
+    const int busy = t - _skip_seen_ms < 5000 ? 3 : 0;  // ("PC busy" shown until it has kept up for 5 s)
+    if (busy != _auto_rate_now.load(std::memory_order_relaxed)) {
+      KP_LOGW("radio: %s (%.0f%% busy, %zu blocks waiting)",
+              busy ? "decoding behind: skipping the pictures the PC can't decode in time" : "decoding keeping up: every picture again",
+              load * 100, queued);
+      _auto_rate_now.store(busy, std::memory_order_relaxed);
+    }
+    return;
+  }
+  if (_skipping) _skipping = false;  // (from Skip late pictures: the steps judge afresh)
   if (queued > 24) {
     if (_auto_q_since_ms == 0) _auto_q_since_ms = t;
   } else {
@@ -1340,9 +1375,16 @@ void Radio::auto_rate_tick(size_t queued, bool dropped) {
   }
   const bool behind = load > 0.9f || (_auto_q_since_ms != 0 && t - _auto_q_since_ms >= 300) || dropped;
   if (behind || load > 0.45f || _auto_q_since_ms != 0) _auto_busy_ms = t;
+  if (_auto_hold_ms > kAutoHoldMs && _auto_rate == 0 && t - _auto_up_ms >= 60000) _auto_hold_ms = kAutoHoldMs;
   int r = _auto_rate;
-  if (behind && r < 2 && t - _auto_changed_ms >= 1000) r++;
-  else if (r > 0 && t - _auto_busy_ms >= 10000 && t - _auto_changed_ms >= 10000) r--;
+  if (behind && r < 2 && t - _auto_changed_ms >= 1000) {
+    r++;
+    // behind again soon after a step up: that step wasn't kept up, so wait longer before the next one
+    if (t - _auto_up_ms < 15000) _auto_hold_ms = std::min(_auto_hold_ms * 2, 30000);
+  } else if (r > 0 && t - _auto_busy_ms >= _auto_hold_ms && t - _auto_changed_ms >= _auto_hold_ms) {
+    r--;
+    _auto_up_ms = t;
+  }
   if (r == _auto_rate) return;
   KP_LOGW("radio: decoding %s (%.0f%% busy, %zu blocks waiting): %s", r > _auto_rate ? "falling behind" : "keeping up again",
           load * 100, queued, r == 0 ? "every field drawn again" : r == 1 ? "drawing 30 (PAL 25) pictures a second for now" : "drawing one field in four for now");

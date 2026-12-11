@@ -42,7 +42,7 @@ This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's di
 - **A log file:** `%APPDATA%\Play RX\log.txt` (the last run's in `log.prev.txt`), every line timed, with both
   antennas' levels each second, to look into a dropout after the flight.
 - **Busy laptops:** USB data the PC fell behind on is bridged instead of breaking the picture, *Keep up on a busy
-  PC* draws 30 pictures a second while the PC can't keep up with 60 (and goes back by itself), a battery saver,
+  PC* draws 30 pictures a second while the PC can't keep up with 60, or skips just the late pictures (and goes back by itself), a battery saver,
   the PC kept awake while you watch, and a replugged adapter locks again.
 - Fix: on Windows, a web request that timed out while the app was busy could crash it.
 
