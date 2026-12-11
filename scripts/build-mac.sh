@@ -2,12 +2,12 @@
 # Builds Play RX for macOS (Apple silicon) from this source folder and makes dist/PlayRX-<version>-mac.dmg.
 # Full instructions, including Homebrew and troubleshooting: docs/INSTALL-MAC.md
 #
-#   bash mac/build.sh            the app
-#   bash mac/build.sh --sim      also "Play RX Sim" (simulated adapters and transmitters: try it without hardware)
-#   bash mac/build.sh --install  also copy "Play RX.app" into /Applications when done
+#   bash scripts/build-mac.sh            the app
+#   bash scripts/build-mac.sh --sim      also "Play RX Sim" (simulated adapters and transmitters: try it without hardware)
+#   bash scripts/build-mac.sh --install  also copy "Play RX.app" into /Applications when done
 #
 # Needs Apple's Command Line Tools and Homebrew; installs cmake, ninja, pkg-config, libusb and jpeg-turbo with brew.
-# Everything it prints also goes to build-mac.log (next to this folder's README.md).
+# Everything it prints also goes to build/build-mac.log. Update: git pull, then run it again.
 # Unsigned (ad-hoc): the first open needs right-click > Open, or System Settings > Privacy & Security > Open Anyway.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -22,26 +22,27 @@ for a in "$@"; do
     *) echo "unknown option: $a (use --sim and/or --install)"; exit 2 ;;
   esac
 done
-LOG="$ROOT/build-mac.log"
+mkdir -p build
+LOG="$ROOT/build/build-mac.log"
 : > "$LOG"
 say() { echo "$@" | tee -a "$LOG"; }
 fail() {
   say ""
   say "BUILD FAILED: $*"
-  say "The last lines of build-mac.log:"
+  say "The last lines of build/build-mac.log:"
   tail -40 "$LOG"
   echo
-  echo "See docs/INSTALL-MAC.md > Troubleshooting. When asking for help, attach build-mac.log."
+  echo "See docs/INSTALL-MAC.md > Troubleshooting. When asking for help, attach build/build-mac.log."
   exit 1
 }
 
 say "== Play RX $VERSION for macOS ($(uname -m), macOS $(sw_vers -productVersion 2>/dev/null))"
-[ "$(uname -s)" = Darwin ] || fail "this script is for macOS (on Linux use linux/install.sh)"
+[ "$(uname -s)" = Darwin ] || fail "this script is for macOS (on Linux use scripts/install-linux.sh)"
 # A downloaded folder is quarantined (com.apple.quarantine on every file): macOS then refuses to run its scripts
 # ("bad interpreter: Operation not permitted" from fw/mips-stub.sh, which the build runs as a program).
 # Clear it for this folder only, and make sure the scripts the build runs are executable.
 xattr -dr com.apple.quarantine "$ROOT" 2>/dev/null || true
-chmod +x "$ROOT"/fw/*.sh "$ROOT"/mac/*.sh "$ROOT"/scripts/*.sh 2>/dev/null || true
+chmod +x "$ROOT"/fw/*.sh "$ROOT"/scripts/*.sh "$ROOT"/scripts/test/*.sh 2>/dev/null || true
 
 say "== 1/5 tools"
 if ! xcode-select -p >/dev/null 2>&1; then
@@ -146,8 +147,7 @@ say "Done:"
 say "  $ROOT/$DMG"
 say "  Open it and drag Play RX to Applications (or run this again with --install)."
 if [ "$SIM" = 1 ]; then
-  say "  Play RX Sim (no adapters needed), from this folder in Terminal:"
-  say "    mkdir -p rec && build/mac.noindex/gen_testsignal rec/sim_R1 --mhz 5658 --label R1"
-  say "    \"$OUT/Play RX Sim.app/Contents/MacOS/Play RX Sim\""
+  say "  Play RX Sim (no adapters needed; it makes its test transmitters the first time), from this folder:"
+  say "    scripts/test/run-simulator.sh"
 fi
 open -R "$DMG" 2>/dev/null || true

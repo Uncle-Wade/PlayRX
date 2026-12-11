@@ -1,5 +1,28 @@
+# Made by the scripts in scripts/ (README.md, Build from source); never committed.
+# the build, its downloads (the radio libraries' source package, libwdi, Microsoft's WDK redist) and its logs
 /build/
+# Windows: the ready-to-run Play RX (scripts\Build-PlayRX.bat, Rebuild-, Update-, Build-Installer.bat)
+/run/
+# installers and source packages (scripts/package.sh, scripts/build-mac.sh, scripts/make-source.sh)
 /dist/
+# diagnostics archives (scripts/test/Collect-Diagnostics.bat, collect-diagnostics.sh)
+/diag/
+# the simulator's test transmitters (scripts/test/Run-Simulator.bat, run-simulator.sh) and IQ recordings
 /rec/
 *.cs16
+# logs older versions of the Linux and macOS scripts wrote at the top
+/install.log
+/build-mac.log
+
+# Python (tools/rf-lab)
 __pycache__/
+*.pyc
+
+# editors and operating systems
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

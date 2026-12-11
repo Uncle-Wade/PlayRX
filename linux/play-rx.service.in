@@ -1,4 +1,4 @@
-# Play RX, headless (installed by linux/install.sh; @USER@ is the user who installed it)
+# Play RX, headless (installed by scripts/install-linux.sh; @USER@ is the user who installed it)
 [Unit]
 Description=Play RX (analog FPV video from RTL8812BU adapters)
 After=network.target

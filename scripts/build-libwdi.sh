@@ -1,18 +1,40 @@
 #!/usr/bin/env bash
-# wdi-simple.exe from libwdi (github.com/pbatard/libwdi, LGPL-3.0, the library behind Zadig): the installers use
-# it to set the WinUSB driver on the RTL8812BU adapters. Run in an MSYS2 UCRT64 shell. Needs:
-#   build/libwdi-src   git clone https://github.com/pbatard/libwdi.git
-#   build/wdk8         Microsoft's "WDK 8 Redistributable Components" (wdfcoinstaller.msi, fwlink 253170),
-#                      extracted with: msiexec /a wdfcoinstaller.msi /qn TARGETDIR=<build\wdk8>
-#                      (libwdi's configure embeds its WinUSB co-installers)
+# wdi-simple.exe from libwdi (github.com/pbatard/libwdi, LGPL-3.0, the library behind Zadig): the Windows installer
+# uses it to set the WinUSB driver on the RTL8812BU adapters (installer/setup-adapters.cmd). In an MSYS2 UCRT64
+# shell; scripts/build-windows.sh --installer (scripts\Build-Installer.bat) runs it the first time. It gets, into build/:
+#   build/libwdi-src   libwdi (git clone, the tag below)
+#   build/wdk8         Microsoft's "WDK 8 Redistributable Components" (wdfcoinstaller.msi, fwlink 253170), unpacked
+#                      with msiexec /a (nothing is installed): libwdi's configure embeds its WinUSB co-installers
 # Output: build/wdi/wdi-simple.exe (64-bit only; Windows 10 / 11).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC="$ROOT/build/libwdi-src"
 WDK="$ROOT/build/wdk8/Windows Kits/8.0"
-[ -d "$SRC" ] || { echo "missing $SRC (git clone https://github.com/pbatard/libwdi.git)" >&2; exit 1; }
-[ -f "$WDK/redist/wdf/x64/winusbcoinstaller2.dll" ] || { echo "missing the WDK 8 redist in build/wdk8" >&2; exit 1; }
-pacman -S --needed --noconfirm autoconf automake libtool make >/dev/null
+TAG=v1.5.1
+die() { echo "build-libwdi: $*" >&2; exit 1; }
+mkdir -p "$ROOT/build"
+if [ ! -d "$SRC" ]; then
+  echo "   libwdi $TAG (git clone)"
+  rm -rf "$SRC.part"
+  git -c advice.detachedHead=false clone -q --depth 1 --branch "$TAG" https://github.com/pbatard/libwdi.git "$SRC.part" ||
+    die "git clone libwdi"
+  mv "$SRC.part" "$SRC"
+fi
+if [ ! -f "$WDK/redist/wdf/x64/winusbcoinstaller2.dll" ]; then
+  MSI="$ROOT/build/wdfcoinstaller.msi"
+  if [ ! -s "$MSI" ]; then
+    echo "   Microsoft's WDK 8 redistributable components (download, 2 MB)"
+    curl -fsSL --retry 3 -o "$MSI.part" "https://go.microsoft.com/fwlink/?LinkID=253170" || die "downloading wdfcoinstaller.msi"
+    mv "$MSI.part" "$MSI"
+  fi
+  echo "   unpacking it (msiexec /a: an unpacked copy, nothing is installed)"
+  rm -rf "$ROOT/build/wdk8"
+  mkdir -p "$ROOT/build/wdk8"
+  # (MSYS2 would turn /a and /qn into paths)
+  MSYS2_ARG_CONV_EXCL='*' msiexec.exe /a "$(cygpath -w "$MSI")" /qn TARGETDIR="$(cygpath -w "$ROOT/build/wdk8")" ||
+    die "msiexec /a wdfcoinstaller.msi"
+  [ -f "$WDK/redist/wdf/x64/winusbcoinstaller2.dll" ] || die "wdfcoinstaller.msi did not have redist/wdf/x64/winusbcoinstaller2.dll"
+fi
 
 # autotools cannot handle spaces in paths: build in a temporary copy, with the redist beside it
 W=$(mktemp -d)

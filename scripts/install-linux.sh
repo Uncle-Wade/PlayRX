@@ -5,10 +5,11 @@
 # Full instructions and troubleshooting: docs/INSTALL-LINUX.md
 #
 # Run as your normal user (not with sudo; it asks for your password for the system parts):
-#   bash linux/install.sh               install / update Play RX (a Pi: and start it, then at every boot)
-#   bash linux/install.sh --service     a PC too: run it as a service, started at every boot (headless)
-#   bash linux/install.sh --no-service  a Pi too: no service; start it yourself with /opt/play-rx/play-rx
-#   bash linux/install.sh --sim         also build the simulated version (no adapters needed: build/linux/play-rx-sim)
+#   bash scripts/install-linux.sh               install / update Play RX (a Pi: and start it, then at every boot)
+#   bash scripts/install-linux.sh --service     a PC too: run it as a service, started at every boot (headless)
+#   bash scripts/install-linux.sh --no-service  a Pi too: no service; start it yourself with /opt/play-rx/play-rx
+#   bash scripts/install-linux.sh --sim         also build the simulator (no adapters: scripts/test/run-simulator.sh)
+# Update: git pull, then run it again. Everything it prints also goes to build/install-linux.log.
 # The UI: the app window, or http://localhost:8090/ on this computer, or http://<this-computer>:8090/ from another one.
 #
 # Works on Debian 12+, Ubuntu 22.04+, Raspberry Pi OS (64-bit) and their relatives (apt); Fedora (dnf) and
@@ -32,16 +33,17 @@ if [ "$ME" = root ]; then
   echo "Run this as your normal user (not with sudo): it asks for your password when it needs it."
   exit 1
 fi
-LOG="$SRC/install.log"
+mkdir -p build
+LOG="$SRC/build/install-linux.log"
 : > "$LOG"
 say() { echo "$@" | tee -a "$LOG"; }
 fail() {
   say ""
   say "INSTALL FAILED: $*"
-  say "The last lines of install.log:"
+  say "The last lines of build/install-linux.log:"
   tail -40 "$LOG"
   echo
-  echo "See docs/INSTALL-LINUX.md > Troubleshooting. When asking for help, attach install.log."
+  echo "See docs/INSTALL-LINUX.md > Troubleshooting. When asking for help, attach build/install-linux.log."
   exit 1
 }
 DEST=/opt/play-rx
@@ -69,7 +71,7 @@ if command -v apt-get >/dev/null 2>&1; then
     >>"$LOG" 2>&1 || fail "apt-get install"
   [ "$WINDOW" = 1 ] && { sudo apt-get install -y -qq libwebkit2gtk-4.1-dev >>"$LOG" 2>&1 || WINDOW=0; }
 elif command -v dnf >/dev/null 2>&1; then
-  sudo dnf install -y gcc-c++ make cmake ninja-build pkgconf-pkg-config libusb1-devel turbojpeg-devel vim-common git curl \
+  sudo dnf install -y gcc-c++ make patch cmake ninja-build pkgconf-pkg-config libusb1-devel turbojpeg-devel vim-common git curl \
     >>"$LOG" 2>&1 || fail "dnf install"
   [ "$WINDOW" = 1 ] && { sudo dnf install -y webkit2gtk4.1-devel >>"$LOG" 2>&1 || WINDOW=0; }
 elif command -v pacman >/dev/null 2>&1; then
@@ -169,7 +171,7 @@ sudo mv "$DEST/web.new" "$DEST/web"
 sudo install -m 644 VERSION "$DEST/VERSION"
 sudo install -m 644 NOTICE.txt "$DEST/NOTICE.txt" 2>/dev/null || true
 sudo install -m 644 LICENSE "$DEST/LICENSE" 2>/dev/null || true
-sudo install -m 755 linux/uninstall.sh "$DEST/uninstall.sh"
+sudo install -m 755 scripts/uninstall-linux.sh "$DEST/uninstall.sh"
 if [ "$PI" = 0 ]; then
   # the applications menu: "Play RX" (the window; without a desktop session it runs headless)
   sudo install -m 644 linux/play-rx.desktop /usr/share/applications/play-rx.desktop
@@ -220,8 +222,7 @@ fi
 say "Data and log: ~/.local/share/play-rx (log.txt)        Uninstall:  bash $DEST/uninstall.sh"
 if [ "$SIM" = 1 ]; then
   say ""
-  say "Simulator (no adapters), from this folder ($SRC):"
-  say "   mkdir -p rec && build/linux/gen_testsignal rec/sim_R1 --mhz 5658 --label R1"
+  say "Simulator (no adapters; it makes its test transmitters the first time), from this folder ($SRC):"
   [ "$SERVICE" = 1 ] && say "   sudo systemctl stop play-rx      (both use port 8090)"
-  say "   build/linux/play-rx-sim          then http://localhost:8090/  (Ctrl+C to stop)"
+  say "   scripts/test/run-simulator.sh    then http://localhost:8090/  (Ctrl+C to stop)"
 fi

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Gets the third-party code ready to build Play RX on Linux and macOS (linux/install.sh and mac/build.sh run it; on
-# Windows scripts/build-windows.sh does the same). Safe to run again: what is in place already is left alone.
+# Gets the third-party code ready to build Play RX, on every system: scripts/build-windows.sh (Windows),
+# scripts/install-linux.sh and scripts/build-mac.sh run it first. Safe to run again: what is in place is left alone.
 #  - kepyur at the commit this repository records, with patches/kepyur-00*.patch;
 #  - wifi-sdr, devourer and libusb as Play RX builds them: wifi-sdr 9433c1f with Play RX's patches. That commit is
 #    not on wifi-sdr's public branches, so they are taken from Play RX's last release source package
@@ -75,18 +75,26 @@ fi
 # Play RX's wifi-sdr patches newer than that release package (wifi-sdr-0004 on), in order, each once: a patch put on
 # is written down in wifi-sdr/.playrx-patches. (A tree from before that list: a patch that comes off cleanly,
 # patch -R --dry-run, counts as on. Later patches may change the same lines, so the list is what counts after.)
+# (A Windows tree unpacked by an older scripts/build-windows.sh kept the package's Windows line ends, CR LF: a patch is
+# given them too, and applied byte for byte.)
 wsdr_newer() {
-  local p n W="$K/third_party/wifi-sdr" L="$K/third_party/wifi-sdr/.playrx-patches"
+  local p n W="$K/third_party/wifi-sdr" L="$K/third_party/wifi-sdr/.playrx-patches" opt=""
+  if grep -q $'\r' "$W/src/receiver.h"; then
+    crlf() { sed 's/$/\r/' "$ROOT/$1"; }
+    opt=--binary
+  else
+    crlf() { cat "$ROOT/$1"; }
+  fi
   for p in patches/wifi-sdr-000[4-9]*.patch patches/wifi-sdr-00[1-9]*.patch; do
     [ -f "$p" ] || continue
     n=$(basename "$p")
     grep -qxF "$n" "$L" 2>/dev/null && continue
-    if [ ! -f "$L.started" ] && (cd "$W" && patch -p1 -R --dry-run -s -f < "$ROOT/$p" >/dev/null 2>&1); then
+    if [ ! -f "$L.started" ] && crlf "$p" | (cd "$W" && patch -p1 $opt -R --dry-run -s -f >/dev/null 2>&1); then
       echo "$n" >> "$L"
       continue
     fi
     echo "   $p"
-    (cd "$W" && patch -p1 --forward --no-backup-if-mismatch < "$ROOT/$p") || die "$p does not apply"
+    crlf "$p" | (cd "$W" && patch -p1 $opt --forward --no-backup-if-mismatch) || die "$p does not apply"
     echo "$n" >> "$L"
     touch "$L.started"
   done

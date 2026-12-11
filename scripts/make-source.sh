@@ -2,12 +2,14 @@
 # The complete source of a release, as one file: dist/playrx-source-<version>.tar.gz. It is this repository with
 # the kepyur submodule (and its own submodules) checked out and patches/ already applied, so it builds without git
 # and is exactly the source the release's PlayRX.exe was built from. Attach it to the GitHub release.
-# Run from a checkout where `git submodule update --init --recursive` and the patches (README.md) are done.
+# From a git clone of this repository, on any system (scripts/prepare-source.sh gets kepyur and the radio libraries
+# ready first).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=$(tr -d ' \r\n' < "$ROOT/VERSION")
 NAME="playrx-source-$VERSION"
-[ -f "$ROOT/third_party/kepyur/native/CMakeLists.txt" ] || { echo "kepyur missing: git submodule update --init --recursive" >&2; exit 1; }
+[ -e "$ROOT/.git" ] || { echo "make-source.sh works from a git clone of this repository" >&2; exit 1; }
+bash "$ROOT/scripts/prepare-source.sh"
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/$NAME"

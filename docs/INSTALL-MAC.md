@@ -1,6 +1,6 @@
 # Play RX on macOS
 
-Play RX is built on your Mac from its source by one script, `mac/build.sh`. The script installs what it needs
+Play RX is built on your Mac from its source by one script, `scripts/build-mac.sh`. The script installs what it needs
 with Homebrew, builds the app, puts the libraries it uses inside it and makes a disk image (`.dmg`). This page
 takes you through it from a Mac that has never built anything, then covers the usual problems.
 
@@ -117,13 +117,13 @@ Go into the folder from step 4 and run the build script with `bash` (replace the
 
 ```bash
 cd ~/playrx-source-0.9.4.0
-bash mac/build.sh --install
+bash scripts/build-mac.sh --install
 ```
 
 - Always start it with **`bash`**: macOS blocks double-clicked scripts and `.command` files from the internet
   ("damaged" or "cannot be opened").
-- It prints 5 steps: tools, build, libraries, sign, disk image. Everything also goes into `build-mac.log` in that
-  folder.
+- It prints 5 steps: tools, build, libraries, sign, disk image. Everything also goes into
+  `build/build-mac.log` in that folder.
 - `--install` also copies **Play RX.app** into **Applications** at the end. Without it, the script opens the
   folder with `dist/PlayRX-<version>-mac.dmg`: open the .dmg and drag **Play RX** onto **Applications**.
 - `--sim` also builds **Play RX Sim**, which simulates adapters and transmitters (see
@@ -153,7 +153,7 @@ Settings, feeds and adapter names are kept in `~/Library/Application Support/Pla
 ## Updating
 
 Download the new `playrx-source-<version>.tar.gz`, unpack it as in step 4, **quit Play RX**, then run
-`bash mac/build.sh --install` in the new folder. Brew packages are already there, so it is quick. Your settings
+`bash scripts/build-mac.sh --install` in the new folder. Brew packages are already there, so it is quick. Your settings
 stay. The old source folder can be deleted.
 
 ## Uninstalling
@@ -168,20 +168,19 @@ stay. The old source folder can be deleted.
 
 ```bash
 cd ~/playrx-source-0.9.4.0
-bash mac/build.sh --sim
-mkdir -p rec
-build/mac.noindex/gen_testsignal rec/sim_R1 --mhz 5658 --label R1
-build/mac.noindex/gen_testsignal rec/sim_R3 --mhz 5732 --label R3
-"build/mac.noindex/apps/Play RX Sim.app/Contents/MacOS/Play RX Sim"
+bash scripts/build-mac.sh --sim
+bash scripts/test/run-simulator.sh
 ```
 
-Start it from that folder like this (not from Finder): it finds the test transmitters in `rec/`. Add feeds on R1
-and R3. Close the window to stop it. Quit the real Play RX first: both use port 8090.
+Start it from that folder like this (not from Finder): the first time it makes three test transmitters in `rec/`
+(R1, R3 and F4, about 80 MB each). Add feeds on them. Close the window to stop it. Quit the real Play RX first: both
+use port 8090. Its test modes are listed at the top of `scripts/test/run-simulator.sh`; the other test tools are in
+`scripts/test/` too (README.md, Testing).
 
 ## Troubleshooting
 
 The **Log** page in Play RX shows what the app is doing; most adapter problems are explained there. For build
-problems, the end of `build-mac.log` names the step that failed. When asking for help, attach that file (or
+problems, the end of `build/build-mac.log` names the step that failed. When asking for help, attach that file (or
 copy the Log page) and say which Mac and macOS you have.
 
 ### `xcrun: error: invalid active developer path` or `no developer tools were found`
@@ -208,7 +207,7 @@ and follow what `brew doctor` says. Behind a company proxy or firewall, brew nee
 ```bash
 brew reinstall pkg-config jpeg-turbo libusb
 rm -rf build/mac.noindex
-bash mac/build.sh --install
+bash scripts/build-mac.sh --install
 ```
 
 ### `BUILD FAILED: third_party/kepyur is missing`
@@ -224,7 +223,7 @@ chmod +x ~/playrx-source-0.9.4.0/fw/*.sh ~/playrx-source-0.9.4.0/mac/*.sh
 ```
 
 ### `BUILD FAILED: compile`
-Look at the first `error:` in `build-mac.log`. After switching versions or macOS updates, start clean:
+Look at the first `error:` in `build/build-mac.log`. After switching versions or macOS updates, start clean:
 `rm -rf build/mac.noindex` and build again. Keep the Command Line Tools current
 (System Settings → General → Software Update).
 
@@ -262,4 +261,4 @@ Use the address Settings shows (`http://<your-mac>:8090/`).
 
 ### Start again from scratch
 Quit Play RX, delete `~/Library/Application Support/Play RX` and `build/mac.noindex` in the source folder, then
-`bash mac/build.sh --install`.
+`bash scripts/build-mac.sh --install`.

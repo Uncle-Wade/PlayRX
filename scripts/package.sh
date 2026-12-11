@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The Windows installer: dist/PlayRX-Setup-<version>.exe. Run in an MSYS2 UCRT64 shell from the repository, after
-# building (cmake -S . -B build -G Ninja && cmake --build build). With build/wdi/wdi-simple.exe present
-# (scripts/build-libwdi.sh), the installer also sets up the WinUSB driver for the adapters.
+# The Windows installer: dist/PlayRX-Setup-<version>.exe, from the build in build/. scripts/build-windows.sh
+# --installer runs it (scripts\Build-Installer.bat); by hand, in an MSYS2 UCRT64 shell after a build. With
+# build/wdi/wdi-simple.exe present (scripts/build-libwdi.sh), the installer also sets up the adapters' WinUSB driver.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BUILD="$ROOT/build"

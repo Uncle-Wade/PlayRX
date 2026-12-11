@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# One-time toolchain setup for building Play RX, run in an MSYS2 UCRT64 shell (https://www.msys2.org, or
-# winget install MSYS2.MSYS2): GCC, CMake, Ninja, pkg-config, libusb, webview (the WebView2 window), libjpeg-turbo
-# (the live view's JPEGs, linked in statically), xxd (vim), NSIS (the installer).
+# The toolchain for building Play RX on Windows, in an MSYS2 UCRT64 shell (https://www.msys2.org, or
+# winget install MSYS2.MSYS2). scripts/build-windows.sh runs it (scripts\Build-PlayRX.bat); safe to run again.
+# git, curl, patch (the source: scripts/prepare-source.sh), autotools (the patched libusb: scripts/build-libusb.sh),
+# GCC, CMake, Ninja, pkg-config, libusb, webview (the WebView2 window), libjpeg-turbo (the live view's JPEGs, linked
+# in statically), xxd (vim), NSIS (the installer: scripts/package.sh).
 #
 # The adapter's on-chip programs come prebuilt (fw/prebuilt-fw). To assemble them from wifi-sdr's source instead
 # (cmake -DARX_ASSEMBLE_FW=ON), also build mipsel binutils:  scripts/setup-msys2.sh --mipsel
 set -euo pipefail
-pacman -S --needed --noconfirm git make vim diffutils \
+pacman -S --needed --noconfirm git curl make vim diffutils patch autoconf automake libtool \
   mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
   mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-webview \
   mingw-w64-ucrt-x86_64-libjpeg-turbo mingw-w64-ucrt-x86_64-nsis

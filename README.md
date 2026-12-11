@@ -143,50 +143,95 @@ Windows 10 or 11, 64-bit, with the Microsoft Edge WebView2 Runtime (part of Wind
 
 Settings, feeds and adapter names are kept in `%APPDATA%\Play RX`. Uninstalling leaves them.
 
-## Build from source (Windows)
+## Build from source
 
-macOS and Linux: the scripts in the guides above build from source for you.
+Everything that builds, installs, updates and tests Play RX is in [`scripts/`](scripts) (an index:
+[scripts/README.md](scripts/README.md)) and works from a clone of this repository. What the scripts make stays out of
+git (`.gitignore`): `build/` (the build, its downloads and logs), `run/` (Windows: the ready-to-run Play RX),
+`dist/` (installers), `diag/` and `rec/` (diagnostics and test transmitters). Clone with git, not GitHub's
+*Download ZIP*: the scripts fetch kepyur (a git submodule) and update from GitHub with git.
 
-The quick way: install [MSYS2](https://www.msys2.org) (in `C:\msys64`), clone this repository and double-click
-`scripts\Build-PlayRX.bat`. It runs `scripts/build-windows.sh`, which does everything below (toolchain, kepyur and
-its patches, the radio libraries from the last release's source package, libusb) and leaves a ready-to-run
-`build\run\PlayRX.exe`. Or step by step, in an MSYS2 **UCRT64** shell:
+### Windows
+
+1. Install [MSYS2](https://www.msys2.org) in `C:\msys64` (the default; elsewhere: set `MSYS2` to its folder).
+2. Clone this repository into a folder whose path has no spaces, e.g. in an **MSYS2 UCRT64** window (or with
+   [Git for Windows](https://git-scm.com/download/win) or GitHub Desktop):
+   ```bash
+   pacman -S --needed git
+   cd /c/Users/$USER/Documents && git clone https://github.com/Uncle-Wade/PlayRX.git
+   ```
+3. Double-click **`scripts\Build-PlayRX.bat`**: MSYS2 is updated, then the toolchain, the source (kepyur with the
+   patches in `patches/`, and the radio libraries from Play RX 0.9.3.43's source package, about 40 MB, once), libusb
+   with WinUSB RAW_IO, the build, Play RX's tests, and **`run\PlayRX.exe`** with everything it needs beside it
+   (`PlayRX_sim.exe`, `gen_testsignal.exe`, the web UI, the DLLs). Start Play RX from there. 10-20 minutes the first
+   time.
+
+Then, all in `scripts\` (each closes a Play RX running from `run\` first; log: `build\build-log.txt`):
+
+| Double-click | What it does |
+|---|---|
+| `Rebuild-PlayRX.bat` | After you changed the code: only what changed is compiled, the tests run, `run\` updated (about a minute) |
+| `Update-PlayRX.bat` | The latest from GitHub (`git pull`), then as Rebuild. If Play RX is installed on the PC too, it offers to update that one as well. Your own changes are kept; if they clash with the update it stops before changing anything |
+| `Build-Installer.bat` | `dist\PlayRX-Setup-<version>.exe`, then offers to install it (Windows asks for permission). The installer sets up the adapters' WinUSB driver; the tool for that ([libwdi](https://github.com/pbatard/libwdi)'s wdi-simple, with Microsoft's WDK 8 redistributable) is fetched and built the first time |
+| `Build-PlayRX.bat` | Now and then: updates MSYS2 and its packages, then builds as the first time |
+
+The adapters need the WinUSB driver for `run\PlayRX.exe` too: install Play RX once (Build-Installer.bat, or a
+release), or use [Zadig](https://zadig.akeo.ie/) (see [Windows](#windows)). Settings are shared with an installed
+Play RX (`%APPDATA%\Play RX`).
+
+In an MSYS2 UCRT64 shell the same is `scripts/build-windows.sh` (`--quick`, `--installer`).
+
+### Linux and macOS
+
+`bash scripts/install-linux.sh` ([docs/INSTALL-LINUX.md](docs/INSTALL-LINUX.md)) and `bash scripts/build-mac.sh`
+([docs/INSTALL-MAC.md](docs/INSTALL-MAC.md)) install what they need, build and install. To update: `git pull`, then
+run it again. Their builds are in `build/linux` and `build/mac.noindex`.
+
+### By hand, any system
 
 ```bash
-git clone --recursive https://github.com/Uncle-Wade/PlayRX.git && cd PlayRX
-scripts/setup-msys2.sh            # GCC, CMake, Ninja, libusb, webview, NSIS (once)
-scripts/build-libusb.sh           # libusb with WinUSB RAW_IO, needed for 40 MS/s (once; optional at 20 MS/s)
-# kepyur is used unchanged upstream plus the patches in patches/ (see patches/README.md):
-(cd third_party/kepyur && git apply ../../patches/kepyur-00*.patch)
-(cd third_party/kepyur/third_party/wifi-sdr && git fetch -q origin && git checkout -q 9433c1f && git apply ../../../../patches/wifi-sdr-000*.patch)
-(cd third_party/kepyur/third_party/wifi-sdr/external/devourer && git apply ../../../../../../patches/devourer-0001-windows-usb.patch)
-(cd third_party/kepyur/third_party/libusb && git apply ../../../../patches/libusb-0001-winusb-raw-io.patch)
-cmake -S . -B build -G Ninja
+scripts/prepare-source.sh          # kepyur at the commit this repository records, with patches/; the radio libraries
+cmake -S . -B build -G Ninja       # (Windows: after scripts/setup-msys2.sh and scripts/build-libusb.sh)
 cmake --build build
 ```
 
-That gives `build/PlayRX.exe`, `build/PlayLeagueCam.dll` (the virtual cameras; the name is historical) and
-`build/PlayRX_sim.exe`. Each release also has `playrx-source-<version>.tar.gz`: the same source with the
-submodules and patches already in place, so it builds without git or `git apply` (this is also what the macOS
-and Linux guides use).
+`scripts/prepare-source.sh` is safe to run again (after a `git pull` it moves kepyur to the new commit and puts the
+patches on again). Each release also has `playrx-source-<version>.tar.gz` (`scripts/make-source.sh`): the same
+source with all of it in place, which builds without git.
 
-**Quick rebuild:** after the first `scripts\Build-PlayRX.bat`, double-click `scripts\Rebuild-PlayRX.bat`: no MSYS2
-update and no toolchain step, only what changed is compiled (`scripts/build-windows.sh --quick`). Either one also
-builds `PlayRX_sim.exe` and `gen_testsignal.exe` into `build\run\` and runs Play RX's tests; a build whose tests
-fail stops there.
+### Testing
 
-### Developing and testing
+All in [`scripts/test/`](scripts/test); none needs an adapter or a transmitter except where it says so.
 
-- **Tests:** `ctest --test-dir build -L playrx` (`tests/`; the two-antenna combiner, and fpvDROID's tests of the
-  DC filter undoing). `ctest --test-dir build`
-  also runs kepyur's own tests (label `kp`).
-- **The log:** `log.txt` in the data folder (Windows `%APPDATA%\Play RX`, macOS `~/Library/Application
+| Windows (double-click) | Linux, macOS | What it does |
+|---|---|---|
+| `Run-Tests.bat` | `scripts/test/run-tests.sh` | Builds and runs every automated test (below). `--all`: kepyur's own tests too |
+| `Run-Simulator.bat` | `scripts/test/run-simulator.sh` | Play RX with simulated adapters and transmitters (it makes three test transmitters in `rec/` the first time). Its test modes are listed at the top of the script |
+| `Test-Watchdog.bat` | | The real Play RX (`run\`) crashes, freezes or throws on purpose 30 s after it starts; it must come back by itself, in front, where its windows were |
+| `Run-PlayRX-With.bat` | | `run\PlayRX.exe` with radio settings that are not in the app (`WSDR_URB_DEPTH=256` ...), for trying things out; the list is in the script. Needs an adapter |
+| `Collect-Diagnostics.bat` | `scripts/test/collect-diagnostics.sh` | One zip for a bug report in `diag/`: the logs and settings (passwords, keys and addresses taken out), the adapters' driver and USB speed, Play RX's crashes in Windows' event log, the PC and its load |
+
+The automated tests (`tests/`, CMake target `playrx_tests`, `ctest -L playrx`; the build scripts run all but the slow
+one on every build):
+
+| Test | What it checks |
+|---|---|
+| `playrx_combine` | The two-antenna combiner |
+| `playrx_dc_restore` | Undoing the adapter's DC filter (fpvDROID's tests) |
+| `playrx_stderr_log` | `radio-log.txt`: the radio libraries' lines, stamped. On Windows for real (every way they write, and a burst of 2000 lines); elsewhere the line splitting |
+| `playrx_stream_bench` | The 8812BU stream's bank loop (wifi-sdr with Play RX's patches) against a fake chip: late, lost, short and overwritten banks, the chip's skips, refused and timed-out gain transfers, at 20 and 40 MS/s |
+| `playrx_watchdog` | Windows, about 20 s ("slow"): copies of a test program crash, freeze and throw, and each must be started again with the right reason and arguments; one running fine must be left alone, and one past the restart budget must not come back |
+
+### Developing
+
+- **The logs:** `log.txt` in the data folder (Windows `%APPDATA%\Play RX`, macOS `~/Library/Application
   Support/Play RX`, Linux `~/.local/share/play-rx` or the service's), the previous run's in `log.prev.txt`; the
   simulator writes `log.sim.txt`. The Log page and `http://localhost:8090/api/log` show the same lines (the last
   500). Each status line has both antennas' levels: *moving* (signal and noise) and *standing* (the DC left over),
   dBFS. A dropout reads as: levels falling over seconds (range), noise at the receiver's floor (transmitter off:
-  static on screen), or the moving level gone at once, flat (a deaf receiver: black, no noise).
-- **The simulator's test modes** (environment variables for `PlayRX_sim`):
+  static on screen), or the moving level gone at once, flat (a deaf receiver: black, no noise). On Windows the radio
+  libraries' own messages (wifi-sdr, devourer, libusb) are in `radio-log.txt` beside it, each line with its time.
+- **The simulator's test modes** (environment variables for `PlayRX_sim`; `Run-Simulator.bat` / `run-simulator.sh`):
   - `PLAYRX_SIM_DEAF=S`: from S seconds in, both antennas go deaf (a standing level, almost nothing moving, as the
     8812BU did in flight) until the radio is reprogrammed; then again S seconds later. With
     `PLAYRX_SIM_DEAF_STUBBORN=1` only reopening the adapter ends it. The log shows how fast the picture comes back.
@@ -198,19 +243,13 @@ fail stops there.
     `--sim-snr DB` the signal-to-noise ratio.
 - **Contributing a fix to the radio libraries** (wifi-sdr, devourer, libusb): they come from the last release's
   source package with Play RX's patches in place; a patch newer than that package goes in `patches/` and is put on
-  by `scripts/prepare-source.sh` and `scripts/build-windows.sh` (see `wifi-sdr-0004` there: each such patch is
-  marked by something it adds, so it goes on once).
-
-### More
-
-- **Without hardware:** `PlayRX_sim.exe` runs the whole app with simulated adapters and transmitters. Make test
-  transmitters first, e.g. `mkdir rec && build/gen_testsignal.exe rec/sim_R1 --mhz 5658 --label R1` (and
-  `rec/sim_R3 --mhz 5732 --label R3` …); the simulator uses every `rec/sim_*.cs16` (with its `.json`).
-- **The installer:** `scripts/build-libwdi.sh` (the driver step, optional), then `scripts/package.sh` →
-  `dist/PlayRX-Setup-<version>.exe`. `scripts/make-source.sh` → `dist/playrx-source-<version>.tar.gz`.
+  by `scripts/prepare-source.sh` (see `wifi-sdr-0004` there: each such patch goes on once, and is written down in
+  `wifi-sdr/.playrx-patches`). Add a case to `tests/stream_bench` when it changes the stream.
 - **The adapter's on-chip programs** (small MIPS programs that run on the adapter's own CPU) come prebuilt in
   `fw/prebuilt-fw`. To assemble them from wifi-sdr's source instead: `scripts/setup-msys2.sh --mipsel`, then
   `cmake -S . -B build -G Ninja -DARX_ASSEMBLE_FW=ON -DMIPS_AS=/opt/mipsel/bin/mipsel-linux-gnu-as -DMIPS_LD=/opt/mipsel/bin/mipsel-linux-gnu-ld -DMIPS_OBJCOPY=/opt/mipsel/bin/mipsel-linux-gnu-objcopy`.
+- **A release:** bump `VERSION`; `scripts\Build-Installer.bat` (Windows), `scripts/build-mac.sh` (macOS) and
+  `scripts/make-source.sh` (the source package) put their files in `dist/`.
 
 ## Licence
 

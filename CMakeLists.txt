@@ -7,8 +7,8 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 # Play RX builds on:
 #   Windows  MSYS2 UCRT64 (README.md)                    PlayRX.exe, PlayRX_sim.exe, PlayLeagueCam.dll
-#   macOS    Apple silicon, Homebrew (docs/INSTALL-MAC.md) "Play RX.app" (mac/build.sh does all of it)
-#   Linux    Debian / Ubuntu / Raspberry Pi OS (docs/INSTALL-LINUX.md)   play-rx, headless (linux/install.sh)
+#   macOS    Apple silicon, Homebrew (docs/INSTALL-MAC.md) "Play RX.app" (scripts/build-mac.sh does all of it)
+#   Linux    Debian / Ubuntu / Raspberry Pi OS (docs/INSTALL-LINUX.md)   play-rx, headless (scripts/install-linux.sh)
 
 set(COMPAT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/compat)  # <sys/resource.h> for kepyur's radio on Windows
 
@@ -106,10 +106,57 @@ target_link_libraries(dc_restore_tests PRIVATE kepyur_dsp)
 target_compile_options(dc_restore_tests PRIVATE -O2 -Wall)
 add_test(NAME playrx_dc_restore COMMAND dc_restore_tests)
 set_tests_properties(playrx_dc_restore PROPERTIES LABELS playrx)
+# stderr_log.h (the radio libraries' lines into radio-log.txt, stamped): on Windows the real thing; elsewhere its
+# reader, with tests/stderr_log/fake standing in for <windows.h> and <io.h> (after the system's own headers)
+if(WIN32)
+  add_executable(stderr_log_tests tests/stderr_log/windows_test.cpp)
+else()
+  add_executable(stderr_log_tests tests/stderr_log/reader_test.cpp)
+  target_compile_options(stderr_log_tests PRIVATE -idirafter ${CMAKE_CURRENT_SOURCE_DIR}/tests/stderr_log/fake)
+endif()
+target_include_directories(stderr_log_tests PRIVATE src/platform)
+target_compile_options(stderr_log_tests PRIVATE -O2 -Wall)
+add_test(NAME playrx_stderr_log COMMAND stderr_log_tests)
+set_tests_properties(playrx_stderr_log PROPERTIES LABELS playrx)
 
 if(NOT TARGET wsdrcore)
-  message(FATAL_ERROR "wsdrcore missing: git submodule update --init --recursive, then apply patches/ (README.md)")
+  message(FATAL_ERROR "wsdrcore missing: run scripts/prepare-source.sh (README.md, Build from source)")
 endif()
+
+# The 8812BU stream's bank loop (wifi-sdr's src/stream88xx.cpp, with Play RX's patches on) fed by a fake chip
+# (tests/stream_bench): late banks, lost trailers, short and overwritten banks, the chip's skips, refused and timed-out
+# gain transfers, at 20 and 40 MS/s. stream88xx.cpp is compiled from a copy beside nothing else of wifi-sdr's, so
+# its own #include "..." find the fakes in tests/stream_bench first (session.h, bulkin88xx.h, stream8822b.h).
+set(_wsdr_src ${CMAKE_CURRENT_SOURCE_DIR}/third_party/kepyur/third_party/wifi-sdr/src)
+set(_bench ${CMAKE_CURRENT_BINARY_DIR}/stream_bench_src)
+add_custom_command(OUTPUT ${_bench}/stream88xx.cpp ${_bench}/stream88xx.h
+                   COMMAND ${CMAKE_COMMAND} -E make_directory ${_bench}
+                   COMMAND ${CMAKE_COMMAND} -E copy ${_wsdr_src}/stream88xx.cpp ${_wsdr_src}/stream88xx.h ${_bench}
+                   DEPENDS ${_wsdr_src}/stream88xx.cpp ${_wsdr_src}/stream88xx.h)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(ARX_BENCH_USB REQUIRED IMPORTED_TARGET libusb-1.0)
+add_executable(stream_bench ${_bench}/stream88xx.cpp tests/stream_bench/stubs.cpp tests/stream_bench/test.cpp)
+target_include_directories(stream_bench BEFORE PRIVATE tests/stream_bench ${_bench})
+target_include_directories(stream_bench PRIVATE ${_wsdr_src})
+target_link_libraries(stream_bench PRIVATE PkgConfig::ARX_BENCH_USB)
+target_compile_options(stream_bench PRIVATE -O1 -Wall)
+add_test(NAME playrx_stream_bench COMMAND stream_bench)
+set_tests_properties(playrx_stream_bench PROPERTIES LABELS playrx)
+
+# The watchdog for real (Windows): copies of the test crash, freeze and throw; each must be started again. About
+# 20 s, so labelled "slow" as well: the build scripts run the others, scripts/test/run-tests.sh runs every one.
+set(PLAYRX_TEST_TARGETS combine_tests dc_restore_tests stderr_log_tests stream_bench)
+if(WIN32)
+  add_executable(watchdog_tests tests/watchdog_tests.cpp)
+  target_include_directories(watchdog_tests PRIVATE src/platform)
+  target_link_libraries(watchdog_tests PRIVATE shell32)
+  target_compile_options(watchdog_tests PRIVATE -O2 -Wall)
+  add_test(NAME playrx_watchdog COMMAND watchdog_tests)
+  set_tests_properties(playrx_watchdog PROPERTIES LABELS "playrx;slow" TIMEOUT 120)
+  list(APPEND PLAYRX_TEST_TARGETS watchdog_tests)
+endif()
+# every test program: cmake --build <build dir> --target playrx_tests, then ctest --test-dir <build dir> -L playrx
+add_custom_target(playrx_tests DEPENDS ${PLAYRX_TEST_TARGETS})
 
 #   PlayRX      the app: real adapters
 #   PlayRX_sim  the same with virtual adapters and transmitters (src/sim), for trying it without hardware

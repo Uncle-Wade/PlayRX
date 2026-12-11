@@ -1,0 +1,8 @@
+# Line ends that work whatever git's own setting is (Git for Windows checks text out with CR LF by default):
+# shell scripts and patches must keep LF (bash refuses CR; a patch has to match the files it changes), the Windows
+# scripts CR LF (cmd's labels and goto need them).
+*.sh    text eol=lf
+*.patch text eol=lf
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.ps1   text eol=crlf

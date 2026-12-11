@@ -3,8 +3,8 @@
 On a **Linux PC with a desktop**, Play RX is an app like on Windows: its own window, **Play RX** in the applications
 menu, started when you want it. On a **Raspberry Pi** it runs **headless**: no window, a system service that starts
 at every boot, and you use it from a web browser on any computer, tablet or phone on the network
-(`http://<the-pi>:8090/`). One script, `linux/install.sh`, installs the packages it needs, builds Play RX and
-installs it to `/opt/play-rx`. (A PC can run it as the headless service too: `bash linux/install.sh --service`.)
+(`http://<the-pi>:8090/`). One script, `scripts/install-linux.sh`, installs the packages it needs, builds Play RX and
+installs it to `/opt/play-rx`. (A PC can run it as the headless service too: `bash scripts/install-linux.sh --service`.)
 
 Reckon on 10 minutes on a PC (20–30 on a Raspberry Pi) the first time.
 
@@ -69,10 +69,10 @@ kepyur and its patches up to date.
 In that folder:
 
 ```bash
-bash linux/install.sh
+bash scripts/install-linux.sh
 ```
 
-It shows 7 steps, and everything also goes into `install.log` in that folder:
+It shows 7 steps, and everything also goes into `build/install-linux.log` in that folder:
 
 1. **packages:** compiler, CMake, Ninja, pkg-config, libusb, libjpeg-turbo, xxd, git, curl (and on a PC WebKitGTK,
    for the window);
@@ -121,13 +121,13 @@ The **Log** page in the web UI shows the same log.
 
 ## Updating
 
-Get the new source archive (step 2) and run `bash linux/install.sh` in the new folder. It stops the service,
+Get the new source archive (step 2) and run `bash scripts/install-linux.sh` in the new folder. It stops the service,
 installs the new version and starts it again. Your settings stay. The old source folder can be deleted.
 
 A git clone: in its folder,
 
 ```bash
-git pull && bash linux/install.sh
+git pull && bash scripts/install-linux.sh
 ```
 
 Either way, Play RX is closed first if it is open (reopen it afterwards). Only one Play RX runs at a time: starting it
@@ -146,21 +146,19 @@ too for a clean slate. The packages from step 1 stay installed (they are common 
 ## Trying it without adapters
 
 ```bash
-bash linux/install.sh --sim
-mkdir -p rec
-build/linux/gen_testsignal rec/sim_R1 --mhz 5658 --label R1
-build/linux/gen_testsignal rec/sim_R3 --mhz 5732 --label R3
 sudo systemctl stop play-rx         # the simulator uses the same port, 8090
-build/linux/play-rx-sim
+bash scripts/test/run-simulator.sh
 ```
 
-Run it from the source folder (it finds the test transmitters in `rec/`), open http://localhost:8090/ and add
-feeds on R1 and R3. Ctrl+C stops it; `sudo systemctl start play-rx` brings the real one back.
+In the source folder, after `scripts/install-linux.sh`. The first time it builds the simulator and makes three test
+transmitters in `rec/` (R1, R3 and F4, about 80 MB each). Open http://localhost:8090/ and add feeds on them. Ctrl+C
+stops it; `sudo systemctl start play-rx` brings the real one back. Its test modes are listed at the top of
+`scripts/test/run-simulator.sh`; the other test tools are in `scripts/test/` too (README.md, Testing).
 
 ## Troubleshooting
 
 First look at the log: `journalctl -u play-rx -n 100` (or the **Log** page). For install problems, the end of
-`install.log` names the step that failed. When asking for help, attach `install.log` and the output of
+`build/install-linux.log` names the step that failed. When asking for help, attach that file and the output of
 `journalctl -u play-rx -n 200`, and say which computer and Linux version you have (`cat /etc/os-release`).
 
 ### `INSTALL FAILED: apt-get update` / `apt-get install`
@@ -249,5 +247,5 @@ Uninstall (above), or delete `/etc/modprobe.d/play-rx-blacklist.conf`, then repl
 bash /opt/play-rx/uninstall.sh
 rm -rf ~/.local/share/play-rx
 rm -rf build/linux
-bash linux/install.sh
+bash scripts/install-linux.sh
 ```

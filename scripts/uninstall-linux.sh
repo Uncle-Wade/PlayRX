@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Removes Play RX from Linux: the service or menu entry, /opt/play-rx, the udev rule and the driver blacklist.
 # Your settings stay in ~/.local/share/play-rx (delete that folder too for a clean slate).
-#   bash /opt/play-rx/uninstall.sh      (or: bash linux/uninstall.sh from the source folder)
+#   bash /opt/play-rx/uninstall.sh      (or: bash scripts/uninstall-linux.sh from the source folder)
 set -u
 if [ "$(id -un)" = root ]; then
   echo "Run this as your normal user (not with sudo): it asks for your password when it needs it."

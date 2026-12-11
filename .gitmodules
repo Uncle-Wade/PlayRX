@@ -1,3 +1,6 @@
 [submodule "third_party/kepyur"]
 	path = third_party/kepyur
 	url = https://github.com/gilankpam/kepyur
+	# Play RX's patches (patches/) and the radio libraries (scripts/prepare-source.sh) go into kepyur's tree: not a
+	# change of this repository's, so git status leaves them out (it still shows a different kepyur commit)
+	ignore = dirty

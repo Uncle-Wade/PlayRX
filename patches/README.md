@@ -3,8 +3,10 @@
 `third_party/kepyur` is a git submodule (kepyur, with its own submodules wifi-sdr, devourer and libusb), at upstream
 `3c9f51d`: fpvDROID's analog decoder (github.com/Auburn/fpvDROID, GPL-2.0). Git records only which upstream commit
 each one is at; this project's changes to them live here. wifi-sdr stays at Play RX's own `9433c1f` (its patches
-below), not the `7619def` kepyur records. Apply them to a
-fresh checkout (after `git submodule update --init --recursive`):
+below), not the `7619def` kepyur records. `scripts/prepare-source.sh` puts them all on (every build script runs it
+first): kepyur's with `git apply`, and wifi-sdr, devourer and libusb from Play RX 0.9.3.43's source package, where
+the patches up to `wifi-sdr-0003` and devourer's and libusb's are already on; the newer wifi-sdr ones are applied in order and listed in
+`wifi-sdr/.playrx-patches`. Changes to the stream are tested by `tests/stream_bench` (`scripts/test/run-tests.sh`).
 
 | Patch | Apply in | What |
 |---|---|---|
