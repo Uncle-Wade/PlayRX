@@ -54,9 +54,7 @@ RUN="$ROOT/run"
 run_pids() {
   local d
   d=$(cygpath -w "$RUN" | sed "s/'/''/g")
-  powershell.exe -NoProfile -NonInteractive -Command "Get-Process PlayRX,PlayRX_sim -ErrorAction SilentlyContinue |
-    Where-Object { \$_.Path -and \$_.Path.StartsWith('$d\\', [StringComparison]::OrdinalIgnoreCase) } |
-    ForEach-Object { \$_.Id }" 2>/dev/null | tr -d '\r'
+  powershell.exe -NoProfile -NonInteractive -Command "Get-Process PlayRX,PlayRX_sim -ErrorAction SilentlyContinue | Where-Object { \$_.Path -and \$_.Path.StartsWith('$d\\', [StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { \$_.Id }" 2>/dev/null | tr -d '\r'
 }
 pids=$(run_pids)
 if [ -n "$pids" ]; then
