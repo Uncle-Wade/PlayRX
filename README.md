@@ -12,7 +12,7 @@ This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's di
 
 - **The decoder moved to kepyur `3c9f51d`** (fpvDROID's decoder), with Play RX's picture work carried over onto it
   (smooth lines, sparkle repair, HD / Sharp OSD, low latency lines) and **steady lines**: a line timing loop that
-  settles in on a good signal, for edges that don't shimmer.
+  settles in on a good signal, for edges that don't shimmer (always on: it costs nothing and adds no delay).
 - **fpvDROID's fixes since then:** a picture locked upside down while a VTX boots is acquired again the right way
   up ([#44](https://github.com/Auburn/fpvDROID/pull/44)), and a weak antenna no longer drags diversity down
   ([#42](https://github.com/Auburn/fpvDROID/pull/42)).
@@ -26,21 +26,17 @@ This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's di
   radio up again (the channel retuned so its synthesizer re-latches), or reopens the adapter if that isn't enough.
 - **20 MS/s through the adapter's 20 MHz filter** (fpvDROID [#60](https://github.com/Auburn/fpvDROID/pull/60)):
   nothing from 10 to 20 MHz away folds into the stream any more, about 2 dB less noise at the default rate.
-- **Blind spot repair** (fpvDROID's): the adapter's own filter at the centre of its tuning is undone, so a channel
-  near that centre has no edge stripes or ghosting; Settings > Receivers, on by default. The 20 MHz filter has a
-  toggle there too.
+- **The 20 MHz filter has a switch** in Settings > Receivers (on by default).
 - **Fewer 40 MS/s restarts on a PC that pauses** (fpvDROID [#58](https://github.com/Auburn/fpvDROID/pull/58),
   [#59](https://github.com/Auburn/fpvDROID/pull/59)): a watch at 40 MS/s on USB 3 keeps 768 USB transfers waiting
   instead of 256 (31.5 ms of samples against 10.5), so a Windows pause of 10 to 30 ms no longer runs the adapter dry
   and restarts the stream; and the adapter sends each bank 4 µs after the ADC is done with it instead of 20, so a
   slow USB link no longer hands over samples from two banks before. The log's status line counts those as `stale`.
   If a PC's USB driver won't take 768 transfers, the adapter goes back to 256 by itself.
-- **Full colour at 20 MS/s** (fpvDROID's tuning rule): with Blind spot repair on, *Tune beside the channel* at 20 MS/s
-  tunes to the 5 MHz step nearest the channel (on the channel itself for R2, R7 and bands A, E and Fatshark) and
-  lets the repair take the chip's DC point, instead of 5 MHz to the side, where the 20 MS/s stream's edge cut the
-  brightest colours' upper sideband (measured on a real 8812BU capture: the carrier swung to 7.5 MHz from the centre).
-  With the repair off it tunes beside as before. `tools/rf-lab/` has the measurements behind this and behind the
-  ideas that were tried and not shipped (a multipath equalizer, a threshold-extension discriminator, auto gain).
+- **Blind spot repair** (fpvDROID's: the adapter's DC filter undone, and at 20 MS/s tuning on the channel) was tried
+  and taken out again: on the air it did not help, and tuning on the channel with it looked worse than tuning beside
+  the channel. It is kept on the `blind-spot-repair` branch. `tools/rf-lab/` has the measurements behind it and the
+  other ideas that were tried and not shipped (a multipath equalizer, a threshold-extension discriminator, auto gain).
 - **The low latency window has the feed to itself:** the main window stops drawing that feed meanwhile (no CPU spent
   on the same picture twice).
 - **A log file:** `%APPDATA%\Play RX\log.txt` (the last run's in `log.prev.txt`), every line timed, with both
@@ -217,7 +213,6 @@ one on every build):
 | Test | What it checks |
 |---|---|
 | `playrx_combine` | The two-antenna combiner |
-| `playrx_dc_restore` | Undoing the adapter's DC filter (fpvDROID's tests) |
 | `playrx_stderr_log` | `radio-log.txt`: the radio libraries' lines, stamped. On Windows for real (every way they write, and a burst of 2000 lines); elsewhere the line splitting |
 | `playrx_stream_bench` | The 8812BU stream's bank loop (wifi-sdr with Play RX's patches) against a fake chip: late, lost, short and overwritten banks, the chip's skips, refused and timed-out gain transfers, at 20 and 40 MS/s |
 | `playrx_watchdog` | Windows, about 20 s ("slow"): copies of a test program crash, freeze and throw, and each must be started again with the right reason and arguments; one running fine must be left alone, and one past the restart budget must not come back |
@@ -236,7 +231,7 @@ one on every build):
     8812BU did in flight) until the radio is reprogrammed; then again S seconds later. With
     `PLAYRX_SIM_DEAF_STUBBORN=1` only reopening the adapter ends it. The log shows how fast the picture comes back.
   - `PLAYRX_SIM_DCF=0`: without the adapter's DC filter (the simulator has it by default, 5.6 us, so the blind
-    spot shows where the tuning sits near the carrier, and Blind spot repair can be seen to undo it).
+    spot shows where the tuning sits near the carrier: Tune beside the channel off, for one).
   - `PLAYRX_SIM_20=fold|avg`: 20 MS/s folded (the adapter without its 20 MHz filter) or averaged (this simulator
     before); otherwise as the 20 MHz receive filter setting says.
   - `--sim-two-antennas` (a command-line option): path B a second video antenna with its own fading, for diversity;

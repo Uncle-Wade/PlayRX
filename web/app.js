@@ -4,6 +4,9 @@ import {$, $$, esc, get, post, toast, ask, copy, fit, cssVar, every, video, mult
 // While the low latency window shows a feed, this window doesn't draw that feed too (no JPEG made for it, no
 // decoding and drawing here): the same picture twice is CPU for nothing. false: it shows in both, as before.
 const LOWLAT_HIDES_HERE = true;
+// Settings > Picture > Steady lines (the line-timing flywheel): always on for now, so no switch is shown. true shows
+// it again (the app keeps the setting: main.cpp kSteadyLinesSwitch must be true too, or the app ignores it).
+const STEADY_LINES_SWITCH = false;
 
 // ---------------------------------------------------------------- shared state
 const S = {state: null, race: null, channels: [], settings: {bands: ['R']}};
@@ -733,7 +736,7 @@ views.obs = el => {
 
 const SETTINGS_SECTIONS = [
   ['receivers', 'Receivers', 'Bands, sample rate, Diversity, tuning', ''],
-  ['picture', 'Picture', 'Battery saver, smooth lines, steady lines, comb filter', ''],
+  ['picture', 'Picture', `Battery saver, Sharp OSD, smooth lines${STEADY_LINES_SWITCH ? ', steady lines' : ''}, comb filter`, ''],
   ['obs', 'Video out', 'FPV Trackside, cameras', ''],
   ['data', 'Network', 'Other devices', ''],
 ];
@@ -767,23 +770,16 @@ views.settings = (el, arg) => {
         straight away.</div></div>
         <select class="select" data-s="diversity"><option value="1">Combine</option><option value="2">Best</option><option value="0">Off</option></select></div>
       <div class="setting"><div><div class="setting-t">Tune beside the channel</div>
-        <div class="setting-d">Each adapter tunes to one side of its pilot's channel (3 to 5 MHz at 20 MS/s, 5 to 7 at 40). Its chip
-        filters out whatever sits at the very centre of its tuning, and on the channel itself that is the picture's black
-        level: the result is stripes at the left edge and faint ghost outlines (Blind spot repair, below, undoes them);
-        the chip also has a little extra noise there. On (recommended) keeps the picture clear of both at 40 MS/s. At
-        20 MS/s with Blind spot repair on, On tunes to the adapter's 5 MHz tuning step nearest the channel, as fpvDROID
-        does (on the channel itself for R2, R7 and all of bands A, E and Fatshark; at most 2.5 MHz to the side for the
-        rest) and lets the repair take the centre: full colour, where 5 MHz to the side the 20 MHz filter trims the
-        brightest colours. With Blind spot repair off it tunes 5 MHz to the side as before. Retunes every receiver
-        straight away.</div></div>
+        <div class="setting-d">Each adapter tunes a few MHz to one side of its channel, so the picture stays clear of the centre of
+        its tuning, where the chip filters out the black level (stripes at the left edge, ghost outlines) and adds a little
+        noise. Leave it on: turn it off only to compare.</div></div>
         <input type="checkbox" class="switch" data-s="offset_tune"></div>
-      <div class="setting"><div><div class="setting-t">Blind spot repair <span class="pill pill-warn">New</span></div>
-        <div class="setting-d">Undoes the adapter's own filter at the centre of its tuning (fpvDROID's), so a channel close to
-        that centre is clean too: no stripes at the left edge, no ghost outlines. It works only where it is needed: at
-        20 MS/s, or with Tune beside the channel off (at 40 MS/s with it on, the centre is too far from the picture to
-        matter). It measures the adapter as it goes and steps aside on weak signals and while the adapter's own gain
-        control steps. On (recommended); off to compare. Takes effect at once.</div></div>
-        <input type="checkbox" class="switch" data-s="blind_spot"></div>
+      <div class="setting"><div><div class="setting-t">Spread decoding over more cores</div>
+        <div class="setting-d">For slower PCs (Intel N100 or Celeron, older laptops): each feed's finished pictures are built on a
+        core of their own, so the core decoding the signal goes straight on with the next lines. Turn it on if the picture
+        stutters or the log shows <span class="mono">decode</span> near 100%. The same picture. On a fast PC it makes no
+        difference. Applies straight away.</div></div>
+        <input type="checkbox" class="switch" data-s="two_core"></div>
       <div class="setting"><div><div class="setting-t">20 MHz receive filter <span class="pill pill-warn">New</span></div>
         <div class="setting-d">At 20 MS/s, the adapter's own 20 MHz filter ahead of the stream (fpvDROID's finding): without it,
         noise from 10 to 20 MHz away folds into the picture (about 2 dB less range). With it, a channel 5 MHz beside
@@ -796,12 +792,6 @@ views.settings = (el, arg) => {
         place, usually without losing a picture, and a bank that would arrive too late is skipped instead of restarting the
         stream. Turn it off if an adapter seems worse with it. Takes effect at each adapter's next stream start.</div></div>
         <input type="checkbox" class="switch" data-s="usb3_recovery"></div>
-      <div class="setting"><div><div class="setting-t">Spread decoding over more cores</div>
-        <div class="setting-d">For slower PCs (Intel N100 or Celeron, older laptops): each feed's finished pictures are built on a
-        core of their own, so the core decoding the signal goes straight on with the next lines. Turn it on if the picture
-        stutters or the log shows <span class="mono">decode</span> near 100%. The same picture. On a fast PC it makes no
-        difference. Applies straight away.</div></div>
-        <input type="checkbox" class="switch" data-s="two_core"></div>
       <div class="setting" id="usbcheck-row"><div style="flex:1"><div class="setting-t">USB check</div>
         <div class="setting-d">Watches every open adapter for 20 s and reports how much of its stream arrives, the USB controller
         it is plugged into, and whether the PC is on battery. Nothing is interrupted: it measures the adapters
@@ -811,7 +801,7 @@ views.settings = (el, arg) => {
         <div class="row" style="gap:6px"><button class="btn btn-sm" id="usbcheck-go">Run check</button>
         <button class="btn btn-sm" id="usbcheck-copy" hidden>Copy report</button></div></div>
     </div></div>
-    <div class="card" data-sec="picture"><div class="card-h"><h3>Picture</h3><div class="spacer"></div><span class="faint">every receiver, straight away; none adds delay</span></div><div class="card-b" style="padding-top:0;padding-bottom:0">
+    <div class="card" data-sec="picture"><div class="card-h"><h3>Picture</h3><div class="spacer"></div><span class="faint">every receiver, straight away; none adds delay (Battery saver Max: a few ms)</span></div><div class="card-b" style="padding-top:0;padding-bottom:0">
       <div class="setting"><div><div class="setting-t">Battery saver <span class="pill pill-warn">New</span></div>
         <div class="setting-d">For a laptop on battery. Each step only leaves out work that costs power. The lock and the
         picture's sharpness stay as they are.
@@ -821,7 +811,7 @@ views.settings = (el, arg) => {
         of 60. The picture work, the live view's encoding and its display are halved: about 30 % less than Light.
         <b>Max</b>: 15 pictures a second (about 45 % less than Light), and the receiver's work is done in batches every
         ~5 ms instead of every 0.4 ms, so the processor can drop into its deepest sleep in between (a few ms more delay).
-        The low latency window always gets every picture. Applies straight away.</div></div>
+        The low latency window always gets every picture.</div></div>
         <select class="select" data-s="battery"><option value="0">Off</option><option value="1">Light</option><option value="2">30 fps</option><option value="3">Max</option></select></div>
       <div class="setting"><div><div class="setting-t">Keep up on a busy PC <span class="pill pill-warn">New</span></div>
         <div class="setting-d">When the PC can't decode every picture in time (a laptop on battery, hot, or busy with something
@@ -833,28 +823,28 @@ views.settings = (el, arg) => {
         <div class="setting-d">Crisper OSD text. Where the picture is holding still (the OSD, mostly), the lines between each half-picture's
         lines are the real lines from the other half instead of being filled in, so letters and numbers keep their full height detail;
         anything moving is filled in as before. Coloured fringes around the letters are taken out too. Uses only pictures
-        already shown: no delay. Applies straight away.</div></div>
+        already shown: no delay.</div></div>
         <input type="checkbox" class="switch" data-s="sharp_osd"></div>
       <div class="setting"><div><div class="setting-t">Smooth lines</div>
         <div class="setting-d">Analog video sends every other line of the picture at a time. Off: each of those lines is shown
         twice (stair-stepped edges, and a slight up-and-down shimmer). On: each line goes in its own place and the ones
-        between are filled in along the edges. Smoother diagonals, a steady picture, no delay. Applies straight away.</div></div>
+        between are filled in along the edges. Smoother diagonals, a steady picture, no delay.</div></div>
         <input type="checkbox" class="switch" data-s="smooth_lines"></div>
-      <div class="setting"><div><div class="setting-t">Steady lines <span class="pill pill-warn">New</span></div>
+      ${STEADY_LINES_SWITCH ? `<div class="setting"><div><div class="setting-t">Steady lines <span class="pill pill-warn">New</span></div>
         <div class="setting-d">Straighter vertical edges and less shimmer, most of all in a noisy picture. Each line's sync pulse is
         placed between samples, and once the picture's line timing has held steady the lines follow their pulses gently
         (a second-order loop that steps its bandwidth down), so the noise on any one pulse hardly moves its line. A real jump
-        in the timing is followed at once. No delay. Applies straight away.</div></div>
-        <input type="checkbox" class="switch" data-s="steady_lines"></div>
+        in the timing is followed at once. No delay.</div></div>
+        <input type="checkbox" class="switch" data-s="steady_lines"></div>` : ''}
       <div class="setting"><div><div class="setting-t">Sparkle repair</div>
         <div class="setting-d">For a weak picture on a single antenna: the white and black sparkles (where the signal slips for an instant)
         are patched over from the picture either side, and a badly broken line is redrawn from the lines above and below it.
-        Little to gain with Diversity on or a strong signal: leave it off there. Adds no delay. Applies straight away.</div></div>
+        Little to gain with Diversity on or a strong signal: leave it off there. Adds no delay.</div></div>
         <input type="checkbox" class="switch" data-s="repair"></div>
       <div class="setting"><div><div class="setting-t">Comb filter</div>
         <div class="setting-d">Separates colour from brightness by comparing each line with the lines above and below it (NTSC and
         PAL): fine detail stays sharp, with no rainbow fringes or echo rings on OSD text and edges. Off: the classic notch
-        filter. Applies to every receiver straight away.</div></div>
+        filter.</div></div>
         <input type="checkbox" class="switch" data-s="comb"></div>
     </div></div>
     <div class="card ${S.state?.dvr?.supported ? '' : 'hidden'}" data-sec="obs" id="dvr-card"><div class="card-h"><h3>DVR</h3><div class="spacer"></div><button class="btn btn-sm" id="dvr-open">Open folder</button></div>

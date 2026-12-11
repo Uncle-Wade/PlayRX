@@ -245,14 +245,9 @@ void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, doub
 // 96-100 %), against ~2 dB less noise than the folded stream before it (fpvDROID #60, on air). On an 8812BU's own
 // capture at 20 MS/s (Play RX, 2026-12-05, 5880 MHz tuned 5 MHz beside) the carrier swung 3.0 to 7.5 MHz from the
 // centre: white's upper colour sideband (+3.58 MHz) at ~11 MHz, past the stream's edge.
-// So at 20 MS/s with blind spot repair wanted (repair_on), fpvDROID's rule (its Radio::offset_centre): the grid point
-// nearest the pilot, on the channel itself for R2, R7 and bands A, E and Fatshark, at most 2.5 MHz beside for the
-// rest; the repair undoes the chip's DC filter there (blind_spot_repair.h). Without the repair, beside as before: on
-// the channel the DC filter leaves edge stripes.
-static double offset_centre(double hz, double fs, bool repair_on) {
+static double offset_centre(double hz, double fs) {
   const double aim = fs >= 40e6 ? 6e6 : 4e6;
   const double c0 = std::round(hz / 5e6) * 5e6;
-  if (fs < 40e6 && repair_on) return c0;
   double best = c0, err = 1e18;
   for (int k = -3; k <= 3; k++) {
     const double c = c0 + k * 5e6, e = std::fabs(std::fabs(hz - c) - aim);
@@ -282,12 +277,9 @@ void Radio::tune(double hz, int rate_sel, bool watching, bool hdz) {
   {
     std::lock_guard<std::mutex> l(_m);
     // HDZero fills 23.4 MHz of the 40: it stays in the middle (its decoder takes the chip's small DC offset)
-    s.centre = watching && _offset && !hdz ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel), _repair.wanted()) : 0;
+    s.centre = watching && _offset && !hdz ? offset_centre(hz, wsdr::Receiver::rate_of(rate_sel)) : 0;
   }
-  if (s.centre > 0 && std::fabs(hz - s.centre) < 3e6)
-    KP_LOGI("radio: hardware centre %.0f MHz (pilot %+.1f MHz from it: on the 5 MHz grid, blind spot repair takes the DC "
-            "point)", s.centre / 1e6, (hz - s.centre) / 1e6);
-  else if (s.centre > 0)
+  if (s.centre > 0)
     KP_LOGI("radio: hardware centre %.0f MHz (pilot %+.1f MHz beside it, off the DC point)", s.centre / 1e6, (hz - s.centre) / 1e6);
   s.rate_sel = rate_sel;
   s.wide = true;
@@ -745,9 +737,7 @@ void Radio::handle_watch(Bank &b) {
     // no weights or noise estimates from the last carrier; the paths' time offset from the one known at this rate
     _comb.reset(b.fs);
     _fb_stage = 0, _fb_bad_since = _fb_good_since = _fb_back_t = 0;
-    _repair.new_stream();  // (the chip's mean as rebuilt is the last stream's)
   } else if (b.gen != _fe_gen) {
-    _repair.new_stream();
     // same settings: keep the decoder; it re-phases onto the restarted stream within a few lines
     std::string why;
     if (_rx) why = _rx->status().last_fault;
@@ -804,17 +794,6 @@ void Radio::handle_watch(Bank &b) {
     KP_LOGI("radio: video antennas %s", div == kDivCombine ? "A + B combined" : div == kDivBest ? "the cleaner of A and B" : "A only");
   }
   const int64_t tnow = now_ms();
-  // Blind spot repair (fpvDROID): the adapter's DC filter undone on each path, ahead of the combiner; only where the
-  // chip's DC point is near the carrier (blind_spot_repair.h). After the levels above: those are of the samples as
-  // the chip gave them (the deaf watch goes by them).
-  {
-    double gain;
-    {
-      std::lock_guard<std::mutex> l(_m);
-      gain = _gain_db;  // (< 0: the chip's own gain control: the repair stands aside while it steps)
-    }
-    _repair.bank({b.fs, b.shift_hz, gain}, tnow, _iq, comb && _iqb.size() == _iq.size() ? &_iqb : nullptr);
-  }
   // the picture lost with both antennas in use: other ways tried until one locks (diversity_fallback)
   const int way = comb ? diversity_fallback(div, b.fs, tnow, pa, pb, _iq.size()) : 0;
   // a hole before this bank: the combiner must not delay a path with samples from before it

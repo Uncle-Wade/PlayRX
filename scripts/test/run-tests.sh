@@ -6,7 +6,6 @@
 #   scripts/test/run-tests.sh --build-dir DIR  in that build folder (default: the one the build scripts use)
 # The tests (tests/, CMakeLists.txt):
 #   playrx_combine        the two-antenna combiner
-#   playrx_dc_restore     undoing the adapter's DC filter (fpvDROID's tests)
 #   playrx_stderr_log     radio-log.txt's stamped lines: on Windows for real, elsewhere the line splitting
 #   playrx_stream_bench   the 8812BU stream's bank loop (wifi-sdr with Play RX's patches) against a fake chip: late,
 #                         lost, short and overwritten banks, the chip's skips, refused gain transfers, 20 and 40 MS/s

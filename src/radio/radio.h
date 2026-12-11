@@ -18,7 +18,6 @@
 #include <thread>
 #include <vector>
 
-#include "blind_spot_repair.h"
 #include "combine.h"
 #include "hdz.h"
 #include "spectrum.h"
@@ -80,10 +79,6 @@ public:
   // video never sits on the chip's DC point: its DC filter eats whatever brightness lands there and rings when
   // the picture moves off it (stripes at the left edge, ghost outlines). Returns true when it changed (retune).
   bool set_offset_tuning(bool on);
-  // Settings > Receivers > Blind spot repair (fpvDROID): the adapter's DC filter undone where the chip's DC point is
-  // near the carrier (blind_spot_repair.h). Takes effect with the next samples.
-  // True: a change. At 20 MS/s the tuning beside the channel follows it (offset_centre), so the caller retunes.
-  bool set_blind_spot_repair(bool on) { return _repair.set_wanted(on); }
   // Settings > Receivers > 20 MHz receive filter (wifi-sdr-0005/0007): at 20 MS/s the adapter's BW20 filter, so
   // nothing 10-20 MHz from the centre folds into the stream. A change restarts the stream.
   void set_filter20(bool on);
@@ -181,7 +176,6 @@ private:
   double _gain_db = -1;
   bool _offset = true;
   std::atomic<bool> _filter20{true};  // set_filter20()
-  arx::BlindSpotRepair _repair;       // DSP thread (its setters: any thread)
   std::vector<Pilot> _pilots;
   bool _superspeed = false, _open = false;
   std::string _chip;

@@ -100,12 +100,6 @@ target_include_directories(combine_tests PRIVATE src/radio)
 target_compile_options(combine_tests PRIVATE -O2 -Wall)
 add_test(NAME playrx_combine COMMAND combine_tests)
 set_tests_properties(playrx_combine PROPERTIES LABELS playrx)
-add_executable(dc_restore_tests tests/dc_restore_tests.cpp src/radio/dc_restore.cpp)
-target_include_directories(dc_restore_tests PRIVATE src/radio)
-target_link_libraries(dc_restore_tests PRIVATE kepyur_dsp)
-target_compile_options(dc_restore_tests PRIVATE -O2 -Wall)
-add_test(NAME playrx_dc_restore COMMAND dc_restore_tests)
-set_tests_properties(playrx_dc_restore PROPERTIES LABELS playrx)
 # stderr_log.h (the radio libraries' lines into radio-log.txt, stamped): on Windows the real thing; elsewhere its
 # reader, with tests/stderr_log/fake standing in for <windows.h> and <io.h> (after the system's own headers)
 if(WIN32)
@@ -145,7 +139,7 @@ set_tests_properties(playrx_stream_bench PROPERTIES LABELS playrx)
 
 # The watchdog for real (Windows): copies of the test crash, freeze and throw; each must be started again. About
 # 20 s, so labelled "slow" as well: the build scripts run the others, scripts/test/run-tests.sh runs every one.
-set(PLAYRX_TEST_TARGETS combine_tests dc_restore_tests stderr_log_tests stream_bench)
+set(PLAYRX_TEST_TARGETS combine_tests stderr_log_tests stream_bench)
 if(WIN32)
   add_executable(watchdog_tests tests/watchdog_tests.cpp)
   target_include_directories(watchdog_tests PRIVATE src/platform)
@@ -164,11 +158,11 @@ set(SIM_SOURCES src/sim/sim_receiver.cpp src/sim/sim_adapters.cpp)
 
 # The radio's sample work (unpacking the banks, the two antennas' combining) at -O3 everywhere, like kepyur_dsp:
 # GCC's -O2 vectorises only loops that need no tail, and these are what keeps the DSP thread up with the stream.
-set_source_files_properties(src/radio/radio.cpp src/radio/combine.cpp src/radio/dc_restore.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+set_source_files_properties(src/radio/radio.cpp src/radio/combine.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 
 # ---------------------------------------------------------------------------------------------------- Windows
 if(WIN32)
-  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp src/radio/dc_restore.cpp src/radio/blind_spot_repair.cpp
+  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/platform/win_libusb_env.cpp src/stream/live_out.cpp
                  src/stream/rtmp.cpp src/stream/live_encoder_win.cpp src/stream/dvr_win.cpp src/vcam/vcam_writer.cpp src/lowlat/lowlat_win.cpp src/capture/capture_win.cpp
                  src/capture/net_feed.cpp)
@@ -223,7 +217,7 @@ if(WIN32)
 elseif(APPLE)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
-  set(MAC_COMMON src/app/main.cpp src/platform/perf.cpp src/app/mac_window.mm src/radio/radio.cpp src/radio/radio_hdz.cpp src/radio/combine.cpp src/radio/dc_restore.cpp src/radio/blind_spot_repair.cpp
+  set(MAC_COMMON src/app/main.cpp src/platform/perf.cpp src/app/mac_window.mm src/radio/radio.cpp src/radio/radio_hdz.cpp src/radio/combine.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/stream/live_out.cpp src/stream/rtmp.cpp
                  src/stream/live_encoder_mac.mm src/capture/capture_stub.cpp src/capture/net_feed.cpp)
   set(MAC_INCLUDES src/capture src/stream src/platform src/app src/radio src/feeds src/sim src/timing third_party/webview)
@@ -282,7 +276,7 @@ else()
       message(STATUS "Linux: WebKitGTK not found (webkit2gtk-4.1): headless only")
     endif()
   endif()
-  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp src/radio/dc_restore.cpp src/radio/blind_spot_repair.cpp src/feeds/feed_server.cpp
+  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp src/feeds/feed_server.cpp
                    src/timing/timing.cpp src/stream/live_out.cpp src/capture/capture_stub.cpp src/capture/net_feed.cpp
                    src/platform/keep_awake_linux.cpp)
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")

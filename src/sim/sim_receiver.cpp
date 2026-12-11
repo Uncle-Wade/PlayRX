@@ -301,9 +301,9 @@ void Receiver::worker() {
   const char *s20 = std::getenv("PLAYRX_SIM_20");
   const int mode20_env = s20 && std::string(s20) == "fold" ? 1 : s20 && std::string(s20) == "avg" ? 2 : s20 ? 0 : -1;
   int mode20 = 0;
-  // The adapter's DC filter, as the chip has it ahead of its converter: one pole, 5.6 us (fpvDROID's dc_restore.h:
-  // 4.6 to 6 us measured). A carrier near the stream's centre loses to it: stripes from the left edge, the blind
-  // spot that Blind spot repair undoes. PLAYRX_SIM_DCF=0: none (this simulator before).
+  // The adapter's DC filter, as the chip has it ahead of its converter: one pole, 5.6 us (fpvDROID measured 4.6 to
+  // 6 us). A carrier near the stream's centre loses to it: stripes from the left edge (the blind spot that Tune
+  // beside the channel keeps the picture away from). PLAYRX_SIM_DCF=0: none (this simulator before).
   const bool dcf_on = !(std::getenv("PLAYRX_SIM_DCF") && std::string(std::getenv("PLAYRX_SIM_DCF")) == "0");
   std::complex<float> dcf_mean[2] = {};
   const auto dcf = [&](int path, std::complex<float> x, float g) {
