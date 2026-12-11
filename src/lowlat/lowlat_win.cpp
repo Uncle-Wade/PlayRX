@@ -51,6 +51,36 @@ V vs(uint id : SV_VertexID) {
   return o;
 }
 float4 ps(V i) : SV_Target { return float4(pic.Sample(smp, i.uv).rgb, 1); }
+// Sharp scaling (Settings -> Picture): Catmull-Rom bicubic, the 4 x 4 texels round the point in 9 bilinear taps
+// (the two middle taps of each row / column merged into one, placed between them by their weights). Sharper than
+// bilinear on an upscale without visible ringing. smp must be the linear sampler.
+float4 ps_hq(V i) : SV_Target {
+  float tw, th;
+  pic.GetDimensions(tw, th);
+  const float2 size = float2(tw, th), inv = 1 / size;
+  const float2 at = i.uv * size, t1 = floor(at - 0.5) + 0.5, f = at - t1;
+  const float2 w0 = f * (-0.5 + f * (1 - 0.5 * f)), w1 = 1 + f * f * (-2.5 + 1.5 * f);
+  const float2 w2 = f * (0.5 + f * (2 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+  const float2 w12 = w1 + w2;
+  const float2 p0 = (t1 - 1) * inv, p3 = (t1 + 2) * inv, p12 = (t1 + w2 / w12) * inv;
+  float3 c = 0;
+  c += pic.SampleLevel(smp, float2(p0.x, p0.y), 0).rgb * (w0.x * w0.y);
+  c += pic.SampleLevel(smp, float2(p12.x, p0.y), 0).rgb * (w12.x * w0.y);
+  c += pic.SampleLevel(smp, float2(p3.x, p0.y), 0).rgb * (w3.x * w0.y);
+  c += pic.SampleLevel(smp, float2(p0.x, p12.y), 0).rgb * (w0.x * w12.y);
+  c += pic.SampleLevel(smp, float2(p12.x, p12.y), 0).rgb * (w12.x * w12.y);
+  c += pic.SampleLevel(smp, float2(p3.x, p12.y), 0).rgb * (w3.x * w12.y);
+  c += pic.SampleLevel(smp, float2(p0.x, p3.y), 0).rgb * (w0.x * w3.y);
+  c += pic.SampleLevel(smp, float2(p12.x, p3.y), 0).rgb * (w12.x * w3.y);
+  c += pic.SampleLevel(smp, float2(p3.x, p3.y), 0).rgb * (w3.x * w3.y);
+  return float4(saturate(c), 1);
+}
+// the scaled picture (already window-sized) onto the window, pixel for pixel
+float4 ps_copy(V i) : SV_Target {
+  float tw, th;
+  pic.GetDimensions(tw, th);
+  return float4(pic.Load(int3(min(int2(i.uv * float2(tw, th)), int2(tw, th) - 1), 0)).rgb, 1);
+}
 // the record button, drawn in its own viewport: a white ring round a red dot; recording, a solid red dot in the ring
 float4 btn(float2 uv, bool on) {
   float r = length(uv * 2 - 1);
@@ -279,10 +309,19 @@ void LowLatWindow::run() {
   IDXGISwapChain1 *sc = nullptr;
   ID3D11RenderTargetView *rtv = nullptr;
   ID3D11VertexShader *vs = nullptr;
-  ID3D11PixelShader *ps = nullptr, *ps_idle = nullptr, *ps_rec = nullptr;
+  ID3D11PixelShader *ps = nullptr, *ps_idle = nullptr, *ps_rec = nullptr, *ps_hq = nullptr, *ps_copy = nullptr;
   ID3D11SamplerState *smp = nullptr;
   ID3D11Texture2D *tex = nullptr;
   ID3D11ShaderResourceView *srv = nullptr;
+  // Sharp scaling: the picture scaled to the window's size once, into a texture of its own (only the rows that
+  // changed are scaled again, so the bicubic costs a band of the picture per present, not the whole of it), then
+  // copied onto the window at every present. The scissor keeps each scaling pass to its band.
+  ID3D11Texture2D *big = nullptr;
+  ID3D11ShaderResourceView *big_srv = nullptr;
+  ID3D11RenderTargetView *big_rtv = nullptr;
+  ID3D11RasterizerState *scissor = nullptr;
+  int bw = 0, bh = 0;
+  bool big_stale = true;
   HANDLE waitable = nullptr;
   bool tearing = false, fullscreen = false;
   UINT sc_flags = 0;
@@ -346,7 +385,8 @@ void LowLatWindow::run() {
     release(err);
     if (bv) dev->CreateVertexShader(bv->GetBufferPointer(), bv->GetBufferSize(), nullptr, &vs);
     if (bp) dev->CreatePixelShader(bp->GetBufferPointer(), bp->GetBufferSize(), nullptr, &ps);
-    for (auto [name, out] : {std::pair<const char *, ID3D11PixelShader **>{"ps_idle", &ps_idle}, {"ps_rec", &ps_rec}}) {
+    for (auto [name, out] : {std::pair<const char *, ID3D11PixelShader **>{"ps_idle", &ps_idle}, {"ps_rec", &ps_rec},
+                             {"ps_hq", &ps_hq}, {"ps_copy", &ps_copy}}) {
       ID3DBlob *b = nullptr;
       compile(kShader, sizeof(kShader) - 1, "lowlat", nullptr, nullptr, name, "ps_4_0", 0, 0, &b, &err);
       release(err);
@@ -361,6 +401,13 @@ void LowLatWindow::run() {
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     sd.MaxLOD = D3D11_FLOAT32_MAX;
     dev->CreateSamplerState(&sd, &smp);
+    D3D11_RASTERIZER_DESC rd{};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    rd.ScissorEnable = TRUE;
+    dev->CreateRasterizerState(&rd, &scissor);
+    if (!ps_hq || !ps_copy || !scissor) KP_LOGW("low latency window: sharp scaling unavailable, bilinear instead");
     return true;
   };
   auto make_rtv = [&] {
@@ -564,9 +611,11 @@ void LowLatWindow::run() {
         }
       }
     }
+    int up_lo = 0, up_hi = 0;  // the texture rows uploaded this round (sharp scaling rescales just those)
     if (tex && dhi > dlo) {
       const int lo = std::max(dlo, 0), hi = std::min(dhi, th);
       if (hi > lo) {
+        up_lo = lo, up_hi = hi;
         const D3D11_BOX box{0, static_cast<UINT>(lo), 0, static_cast<UINT>(tw), static_cast<UINT>(hi), 1};
         ctx->UpdateSubresource(tex, 0, &box, frame.data() + static_cast<size_t>(lo) * tw * 4, tw * 4, 0);
       }
@@ -581,7 +630,64 @@ void LowLatWindow::run() {
       const float black[4] = {0, 0, 0, 1};
       ctx->OMSetRenderTargets(1, &rtv, nullptr);
       ctx->ClearRenderTargetView(rtv, black);
-      if (srv) {
+      const bool hq = _hq.load(std::memory_order_relaxed) && ps_hq && ps_copy && scissor;
+      if (!hq && big) release(big_rtv), release(big_srv), release(big), bw = bh = 0;  // switched off: its memory back
+      if (srv && hq) {
+        // whole pixels, so the copy is pixel for pixel
+        const int vw = std::max(1, static_cast<int>(pw + 0.5f)), vh = std::max(1, static_cast<int>(ph + 0.5f));
+        const int vx = static_cast<int>((W - vw) / 2), vy = static_cast<int>((H - vh) / 2);
+        if (vw != bw || vh != bh || !big) {
+          release(big_rtv), release(big_srv), release(big);
+          D3D11_TEXTURE2D_DESC td{};
+          td.Width = vw;
+          td.Height = vh;
+          td.MipLevels = td.ArraySize = 1;
+          td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+          td.SampleDesc.Count = 1;
+          td.Usage = D3D11_USAGE_DEFAULT;
+          td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+          if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &big))) {
+            dev->CreateShaderResourceView(big, nullptr, &big_srv);
+            dev->CreateRenderTargetView(big, nullptr, &big_rtv);
+          }
+          bw = vw, bh = vh;
+          big_stale = true;
+        }
+        if (big_srv && big_rtv) {
+          ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+          ctx->IASetInputLayout(nullptr);
+          ctx->VSSetShader(vs, nullptr, 0);
+          ctx->PSSetSamplers(0, 1, &smp);
+          // the band of the scaled picture the new rows reach (the filter reads 2 rows either side)
+          int y0 = 0, y1 = 0;
+          if (big_stale) y0 = 0, y1 = vh;
+          else if (up_hi > up_lo && th > 0)
+            y0 = std::max(0, static_cast<int>(static_cast<double>(up_lo - 3) * vh / th)),
+            y1 = std::min(vh, static_cast<int>(static_cast<double>(up_hi + 3) * vh / th) + 1);
+          if (y1 > y0) {
+            ID3D11ShaderResourceView *none = nullptr;
+            ctx->PSSetShaderResources(0, 1, &none);  // (big may still be bound from the last copy)
+            ctx->OMSetRenderTargets(1, &big_rtv, nullptr);
+            const D3D11_VIEWPORT bvp{0, 0, static_cast<float>(vw), static_cast<float>(vh), 0, 1};
+            const D3D11_RECT sr{0, y0, vw, y1};
+            ctx->RSSetViewports(1, &bvp);
+            ctx->RSSetState(scissor);
+            ctx->RSSetScissorRects(1, &sr);
+            ctx->PSSetShader(ps_hq, nullptr, 0);
+            ctx->PSSetShaderResources(0, 1, &srv);
+            ctx->Draw(3, 0);
+            ctx->RSSetState(nullptr);
+            big_stale = false;
+          }
+          ctx->OMSetRenderTargets(1, &rtv, nullptr);
+          const D3D11_VIEWPORT vp{static_cast<float>(vx), static_cast<float>(vy), static_cast<float>(vw), static_cast<float>(vh), 0, 1};
+          ctx->RSSetViewports(1, &vp);
+          ctx->PSSetShader(ps_copy, nullptr, 0);
+          ctx->PSSetShaderResources(0, 1, &big_srv);
+          ctx->Draw(3, 0);
+        }
+      } else if (srv) {
+        big_stale = true;
         const D3D11_VIEWPORT vp{(W - pw) / 2, (H - ph) / 2, pw, ph, 0, 1};
         ctx->RSSetViewports(1, &vp);
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -641,10 +747,16 @@ void LowLatWindow::run() {
   }
   if (!cursor) ShowCursor(TRUE);
   if (ctx) ctx->ClearState();
+  release(big_rtv);
+  release(big_srv);
+  release(big);
+  release(scissor);
   release(srv);
   release(tex);
   release(smp);
   release(ps);
+  release(ps_hq);
+  release(ps_copy);
   release(ps_idle);
   release(ps_rec);
   release(vs);

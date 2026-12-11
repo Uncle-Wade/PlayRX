@@ -849,6 +849,12 @@ views.settings = (el, arg) => {
         PAL): fine detail stays sharp, with no rainbow fringes or echo rings on OSD text and edges. Off: the classic notch
         filter.</div></div>
         <input type="checkbox" class="switch" data-s="comb"></div>
+      <div class="setting ${S.state?.lowlat?.supported ? '' : 'hidden'}"><div><div class="setting-t">Sharp scaling <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">The low latency window: the picture scaled up to the window's size with a bicubic filter
+        (Catmull-Rom) instead of bilinear, so it stays crisp on a big screen instead of going soft. Only the lines that just
+        changed are scaled again, so it costs the graphics chip about the same as before, and nothing on the processor.
+        No delay. Off: bilinear, as before.</div></div>
+        <input type="checkbox" class="switch" data-s="sharp_scaling"></div>
     </div></div>
     <div class="card ${S.state?.dvr?.supported ? '' : 'hidden'}" data-sec="obs" id="dvr-card"><div class="card-h"><h3>DVR</h3><div class="spacer"></div><button class="btn btn-sm" id="dvr-open">Open folder</button></div>
       <div class="card-b" style="padding-top:0;padding-bottom:0">

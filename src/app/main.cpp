@@ -296,6 +296,7 @@ struct Settings {
   int auto_fps = 1;         // a busy PC (Keep up on a busy PC): 0 off, 1 step down to 30 / 15, 2 skip late pictures (Radio::set_auto_fps)
   int battery = 0;          // battery saver (Settings -> Picture): 0 off, 1 light, 2 30 fps, 3 max (Radio::set_battery)
   bool hd = false;          // HD picture on every feed (Live view's HD button): steady picture, channel filter
+  bool sharp_scaling = true; // Sharp scaling (Settings -> Picture): the low latency window scaled up bicubic, not bilinear
   bool sharp_osd = false;   // Sharp OSD (Settings -> Picture): clean colour at sharp edges + still weave (full vertical detail where still)
   bool usb3_recovery = true; // USB 3 recovery (Settings -> Receivers): free a locked-up adapter USB link in place (wsdr::set_usb3_recovery)
   // a race without a heat loaded (Start race on whoever is in the slots): its format
@@ -703,7 +704,7 @@ void save_settings() {
   const Settings &s = g_settings;
   std::ostringstream f;
   f << "# AnalogRX settings\nbands=" << s.bands << "\nlan=" << s.lan << "\nguided=" << s.guided << "\nauto_gate=" << s.auto_gate << "\npasses=" << s.passes
-    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\ndvr_hevc=" << s.dvr_hevc << "\ndvr_quality=" << s.dvr_quality << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nfilter20=" << s.filter20 << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
+    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\ndvr_hevc=" << s.dvr_hevc << "\ndvr_quality=" << s.dvr_quality << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nfilter20=" << s.filter20 << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nsharp_scaling=" << s.sharp_scaling << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
     << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_sources=" << s.obs_sources << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
     << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync << "\nrh_skip=" << s.rh_skip
@@ -752,6 +753,8 @@ void load_settings() {
       g_settings.hd = v == "1";
     } else if (k == "sharp_osd") {
       g_settings.sharp_osd = v == "1";
+    } else if (k == "sharp_scaling") {
+      g_settings.sharp_scaling = v == "1";
     } else if (k == "usb3_recovery") {
       g_settings.usb3_recovery = v == "1";
     } else if (k == "passes") {
@@ -859,7 +862,7 @@ std::string settings_json() {
   o << "],\"lan\":" << b(s.lan) << ",\"lan_active\":" << b(g_app.lan) << ",\"port\":" << g_feeds.port()
     << ",\"guided\":" << b(s.guided) << ",\"auto_gate\":" << b(s.auto_gate)
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
-    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"filter20\":" << b(s.filter20) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << s.auto_fps << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
+    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"filter20\":" << b(s.filter20) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << s.auto_fps << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"sharp_scaling\":" << b(s.sharp_scaling) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on) << ",\"obs_sources\":" << b(s.obs_sources)
     << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"dvr_hevc\":" << b(s.dvr_hevc) << ",\"dvr_quality\":" << s.dvr_quality << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
@@ -918,6 +921,10 @@ void apply_settings(const std::string &body) {
     s.two_core = jbool(body, "two_core");
     kp::Radio::set_more_cores(s.two_core);
     KP_LOGI("decoding spread over more cores: %s", s.two_core ? "on" : "off");
+  }
+  if (jhas(body, "sharp_scaling")) {
+    s.sharp_scaling = jbool(body, "sharp_scaling");
+    KP_LOGI("sharp scaling %s", s.sharp_scaling ? "on" : "off");  // the low latency window picks it up on the next tick
   }
   if (jhas(body, "sharp_osd")) {
     s.sharp_osd = jbool(body, "sharp_osd");
@@ -1267,6 +1274,7 @@ void lowlat_tick() {
 #ifdef _WIN32
   const int L = g_lowlat.slot();
   g_lowlat.set_wide(L >= 1 && L <= kMaxSlots && g_wide[L].load());
+  g_lowlat.set_sharp_scaling(g_settings.sharp_scaling);
   // the low latency window's record button (or R there): recording of its pilot on or off
   if (g_lowlat.take_record_request() && L >= 1 && L <= kMaxSlots) {
     if (g_dvr.recording(L)) {

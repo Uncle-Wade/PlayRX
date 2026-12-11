@@ -37,6 +37,9 @@ public:
   void line(int n, const kp::Line &l);  // a decoder thread: a line of slot n's picture
   void clear();                         // the picture to black (a new channel, no signal)
   void set_wide(bool w) { _wide = w; }  // a 16:9 camera: its picture un-squeezed, black bars above and below
+  // Sharp scaling (Settings -> Picture): the picture scaled up to the window bicubic (Catmull-Rom) instead of
+  // bilinear. Only the rows that changed are scaled again, so it costs about the same as bilinear. Any thread.
+  void set_sharp_scaling(bool on) { _hq = on; }
   // the DVR: true once after R or the record button (the app toggles recording of slot()); whether slot() records
   bool take_record_request() { return _rec_req.exchange(false); }
   void set_recording(bool on) { _recording = on; }
@@ -72,6 +75,7 @@ private:
 
   std::atomic<int> _slot{0};
   std::atomic<bool> _wide{false};
+  std::atomic<bool> _hq{true};  // set_sharp_scaling()
   std::atomic<bool> _rec_req{false}, _recording{false};
   std::atomic<int64_t> _beat{0};               // watchdog::mono_ms() of the window thread's last pass round its loop
   std::atomic<bool> _fs{false}, _want_fs{false}, _want_front{false};
