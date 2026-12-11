@@ -435,6 +435,9 @@ void Radio::dsp_loop() {
     }
     const bool fresh = epoch != _epoch_seen;
     _epoch_seen = epoch;
+    // Play RX: the adapter's own light on while this feed's picture is locked (wifi-sdr-0018: the 8812BU's LED; the
+    // stream applies it a few banks later). Scanning, a spare, no picture: off.
+    _rx->set_led(mode == Mode::Watch && _video_ok.load(std::memory_order_relaxed));
     if (fresh) {
       // a mode change: set the radio up for it (a new watch builds a new decoder)
       _fe.reset();
