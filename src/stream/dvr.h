@@ -2,7 +2,8 @@
 //
 // What it costs the live picture: the decoding thread only copies each finished picture into the recorder's
 // queue (a memcpy, never a wait: if the recorder has fallen 8 pictures behind, that picture is skipped and
-// counted). Everything else is on the recorder's own thread, below the decoding in priority: Media Foundation's
+// counted; so is one the encoder is over 30 pictures behind on, so its queue can't grow until the PC runs short of
+// memory). Everything else is on the recorder's own thread, below the decoding in priority: Media Foundation's
 // Sink Writer, which turns the BGRX picture into the encoder's YUV and encodes it with the PC's own video encoder
 // where it has one (Intel Quick Sync, NVIDIA NVENC, AMD VCN: part of the graphics driver, nothing to install;
 // MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS), Microsoft's software H.264 encoder otherwise, and writes the MP4.

@@ -573,7 +573,17 @@ void Dvr::run(Rec &r) {
 
   auto stat_t = clk::now(), log_t = stat_t;
   clk::duration work{};
-  uint64_t work_n = 0, log_sk = 0;
+  uint64_t work_n = 0, log_sk = 0, behind_max = 0, held_back = 0;
+  // The Sink Writer is not throttled (WriteSample never waits), so if the encoder fell behind, the pictures handed to
+  // it would pile up inside it without limit, ~1.4 MB each, until the PC ran short of memory. So it is asked how many
+  // it has not written yet, and past kBehind a picture is skipped here instead (counted with the skipped ones).
+  constexpr uint64_t kBehind = 30;  // ~0.5 s of pictures
+  auto encoder_behind = [&]() -> uint64_t {
+    MF_SINK_WRITER_STATISTICS ws{};
+    ws.cb = sizeof ws;
+    if (FAILED(wr->GetStatistics(stream, &ws))) return 0;
+    return ws.qwNumSamplesReceived > ws.qwNumSamplesProcessed ? ws.qwNumSamplesReceived - ws.qwNumSamplesProcessed : 0;
+  };
   while (take()) {
     if (wr && ((pw & ~1) != sw || (ph & ~1) != sh || pwide != fwide)) finish();  // a new size or shape: a new file
     if (!wr && !open(pw, ph, pwide)) break;
@@ -581,6 +591,13 @@ void Dvr::run(Rec &r) {
     int64_t n = std::llround(std::chrono::duration<double>(pat - t0).count() * 1e7 / dur);
     if (n <= last_n) n = last_n + 1;
     last_n = n;
+    const uint64_t behind = encoder_behind();
+    behind_max = std::max(behind_max, behind);
+    if (behind > kBehind) {  // (the picture before lasts longer: the file keeps time)
+      r.skipped++;
+      held_back++;
+      continue;
+    }
     const auto work0 = clk::now();
     const DWORD len = nv12 ? static_cast<DWORD>(fw) * fh * 3 / 2 : static_cast<DWORD>(fw) * fh * 4;
     IMFMediaBuffer *buf = nullptr;
@@ -626,11 +643,13 @@ void Dvr::run(Rec &r) {
     work_n++;
     if (clk::now() - log_t >= std::chrono::seconds(10)) {  // how it's keeping up, for the log
       const uint64_t sk = r.skipped.load();
-      KP_LOGI("dvr: pilot %d: %.1f pictures/s written, %.1f ms each, %llu skipped", r.slot,
+      KP_LOGI("dvr: pilot %d: %.1f pictures/s written, %.1f ms each, encoder up to %llu behind, %llu skipped (%llu of "
+              "them held back for the encoder)", r.slot,
               work_n / std::chrono::duration<double>(clk::now() - log_t).count(),
               work_n ? std::chrono::duration<double, std::milli>(work).count() / work_n : 0.0,
-              static_cast<unsigned long long>(sk - log_sk));
-      log_t = clk::now(), log_sk = sk, work = {}, work_n = 0;
+              static_cast<unsigned long long>(behind_max), static_cast<unsigned long long>(sk - log_sk),
+              static_cast<unsigned long long>(held_back));
+      log_t = clk::now(), log_sk = sk, work = {}, work_n = 0, behind_max = 0, held_back = 0;
     }
     if (clk::now() - stat_t >= std::chrono::seconds(1)) {
       stat_t = clk::now();

@@ -732,8 +732,11 @@ void Radio::handle_watch(Bank &b) {
     _fe_renew = false;
     KP_LOGI("radio: a fresh decoder after reprogramming");
   }
-  if (!_fe || renew || b.fs != _fe_fs || b.shift_hz != _fe_shift) {
+  const bool nf = _nf.load(std::memory_order_relaxed);
+  if (_fe && nf != _fe_nf) KP_LOGI("radio: noise filter %s: a fresh decoder", nf ? "on" : "off");
+  if (!_fe || renew || b.fs != _fe_fs || b.shift_hz != _fe_shift || nf != _fe_nf) {
     DecoderOpts o;
+    o.channel_filter = _fe_nf = nf;  // (off: HD's "filter always in" has nothing to put in either)
     _fe = std::make_shared<FrontEnd>(b.fs, b.shift_hz, _frames, o);
     if (_lines) _fe->set_lines([this](const Line &l) {  // AnalogRX low latency: every line to _lines,
       Line c = l;                                      // stamped with when its samples came in from USB

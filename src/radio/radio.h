@@ -92,6 +92,10 @@ public:
   void set_hd(bool on) { _hd = on; }
   bool hd() const { return _hd; }
   void set_sharp_osd(bool on) { _osd = on; }
+  // The noise filter (kepyur's channel filter, DecoderOpts::channel_filter): a narrow filter ahead of the FM demod
+  // that comes in by itself while the sync is noisy. Off: the full-width demod whatever the noise (to compare at
+  // range). A change builds a fresh decoder (~0.1 s to lock again). Any thread.
+  void set_noise_filter(bool on) { _nf = on; }
   // Battery saver (Settings -> Picture): 0 off; 1 light: the picture extras off (HD, Sharp OSD); 2: and every other
   // field drawn (30 / 25 pictures a second); 3 max: and one field in four (15 / 12.5), with the radio's threads woken
   // every ~5 ms instead of every bank (~0.4 ms), so the processor can sleep deeply between. The low latency window's
@@ -235,6 +239,8 @@ private:
   std::shared_ptr<FrontEnd> _fe;
   uint32_t _fe_gen = ~0u;
   double _fe_fs = 0, _fe_shift = 0;
+  std::atomic<bool> _nf{true};  // set_noise_filter
+  bool _fe_nf = true;           // ... as the decoder in use was built
   std::vector<cf> _iq, _iqb;
   // two-antenna video
   std::atomic<int> _diversity{0};

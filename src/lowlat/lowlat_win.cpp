@@ -461,6 +461,7 @@ void LowLatWindow::run() {
   std::vector<Job> jobs;
   std::vector<uint8_t> work, frame;  // the lines copied out; the picture (window thread only)
   bool first = true, blanked = false;
+  int stat_n = 0;  // (once-a-second rounds, for the log every 30)
   auto moved_at = clk::now() - std::chrono::hours(1);  // the mouse last moved (the record button)
   auto placed_at = clk::now() - std::chrono::hours(1);
   while (ok && !_quit && !win.closed) {
@@ -738,6 +739,10 @@ void LowLatWindow::run() {
       _st.lines_s = static_cast<float>((_lines - lines0) / dt);
       _st.age_ms = age_n ? static_cast<float>(age_sum / age_n * 1e3) : 0.f;
       _st.age_max_ms = static_cast<float>(age_max * 1e3);
+      if (++stat_n % 30 == 0)  // for the log: how hard the window is working (full screen with tearing presents
+                               // as often as lines come in, which the graphics chip shares the laptop's power for)
+        KP_LOGI("low latency window: %.0f presents/s, %s, pictures %.1f ms old on average (at most %.1f ms)",
+                _st.presents_s, fullscreen ? "full screen" : "in a window", _st.age_ms, _st.age_max_ms);
       age_sum = age_max = 0;
       age_n = 0;
       presents = 0;

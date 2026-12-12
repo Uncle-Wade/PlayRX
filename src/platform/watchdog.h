@@ -15,6 +15,13 @@
 //
 // Times are the unbiased interrupt time (mono_ms(): it stops while the computer sleeps), so a laptop waking up is
 // not a freeze; a watchdog pass that itself came late (a sleep, or the whole system stalled) checks nothing.
+// Sleep and wake are also caught three more ways, because a laptop in Modern Standby (most 11th-gen-and-later
+// Intel ones) never "sleeps" by that clock: Windows freezes the program, then thaws it, and its windows can take a
+// few seconds to draw again while the graphics and the screen come back (2026-12-12: the low latency window sat
+// 4.1 s after a 50-minute standby and the watchdog restarted Play RX for nothing). So nothing is checked while the
+// system is going to sleep or the screen is off, nor for kWakeQuietMs after it wakes or the screen comes on, nor
+// after a pass where the wall clock (GetTickCount64, which counts time asleep) jumped. A real freeze is still
+// caught once the quiet time is over.
 // With a debugger attached a freeze is not acted on. PLAYRX_NO_WATCHDOG=1 turns it all off.
 //
 // The crash path does as little as it can in the crashed process: no logging (the log's lock may be the crashed
@@ -30,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <mutex>
@@ -42,6 +50,7 @@ namespace arx::watchdog {
 constexpr int64_t kStallMs = 10000;      // the window + engine thread: no beat for this long is a freeze
 constexpr int kMaxRestarts = 5;          // ... within kRestartWindowS
 constexpr int64_t kRestartWindowS = 120;
+constexpr int64_t kWakeQuietMs = 30000;  // no freeze checks for this long after a wake, or the screen coming on
 
 // Milliseconds of the unbiased interrupt time: not counting time asleep or hibernating
 inline int64_t mono_ms() {
@@ -65,6 +74,9 @@ struct State {
   HANDLE crash_event = nullptr;           // set by a crash handler: the watchdog thread starts the new process
   std::atomic<bool> started{false}, going{false};
   char why[300] = {};                     // the crash's reason (written before crash_event is set)
+  std::atomic<bool> suspending{false}, screen_off{false};  // (power notifications)
+  std::atomic<int64_t> quiet_until{0};    // mono_ms(): no freeze checks before this
+  std::function<void(const char *)> note; // the app's log, for power events (set_note)
 };
 inline State &st() {
   static State s;
@@ -174,9 +186,79 @@ inline void on_abort(int) {
   _exit(3);
 }
 
+inline void quiet_for(int64_t ms) {
+  State &s = st();
+  const int64_t until = mono_ms() + ms;
+  if (s.quiet_until.load() < until) s.quiet_until = until;
+}
+
+inline void note(const char *m) {
+  State &s = st();
+  if (s.note) s.note(m);
+}
+
+// Power notifications on a callback (no window needed). Looked up at run time: Windows 8 and later.
+struct NotifyParams {  // DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS
+  ULONG(CALLBACK *cb)(PVOID, ULONG, PVOID);
+  PVOID ctx;
+};
+struct PowerSetting {  // POWERBROADCAST_SETTING
+  GUID guid;
+  DWORD len;
+  UCHAR data[1];
+};
+constexpr ULONG kSuspend = 0x4, kResumeSuspend = 0x7, kResumeAutomatic = 0x12, kSettingChange = 0x8013;
+const GUID kDisplayState = {0x6fe69556, 0x704a, 0x47a0, {0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47}};  // GUID_CONSOLE_DISPLAY_STATE
+const GUID kPowerSource = {0x5d3e9a59, 0xe9d5, 0x4b00, {0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48}};  // GUID_ACDC_POWER_SOURCE
+
+inline ULONG CALLBACK on_power(PVOID, ULONG type, PVOID setting) {
+  State &s = st();
+  if (type == kSuspend) {
+    s.suspending = true;
+    note("power: the computer is going to sleep");
+  } else if (type == kResumeSuspend || type == kResumeAutomatic) {
+    if (s.suspending.exchange(false) || type == kResumeAutomatic) note("power: the computer woke up");
+    quiet_for(kWakeQuietMs);
+  } else if (type == kSettingChange && setting) {
+    const auto *ps = static_cast<const PowerSetting *>(setting);
+    if (IsEqualGUID(ps->guid, kPowerSource) && ps->len >= sizeof(DWORD)) {  // (for the log: a laptop on battery
+      DWORD v = 0;                                                          // runs its CPU and USB slower)
+      std::memcpy(&v, ps->data, sizeof v);
+      note(v == 0 ? "power: on the charger" : v == 1 ? "power: on battery" : "power: on a UPS");
+    } else if (IsEqualGUID(ps->guid, kDisplayState) && ps->len >= sizeof(DWORD)) {
+      DWORD v = 0;  // 0 off, 1 on, 2 dimmed
+      std::memcpy(&v, ps->data, sizeof v);
+      const bool off = v == 0;
+      if (s.screen_off.exchange(off) != off) {
+        note(off ? "power: the screen went off" : "power: the screen came on");
+        if (!off) quiet_for(kWakeQuietMs);
+      }
+    }
+  }
+  return 0;
+}
+
+inline void watch_power() {
+  static NotifyParams params{on_power, nullptr};
+  constexpr DWORD kCallback = 2;  // DEVICE_NOTIFY_CALLBACK
+  using RegSR = HANDLE(WINAPI *)(HANDLE, DWORD);
+  if (auto reg = reinterpret_cast<RegSR>(reinterpret_cast<void *>(
+          GetProcAddress(GetModuleHandleW(L"user32.dll"), "RegisterSuspendResumeNotification"))))
+    reg(&params, kCallback);
+  using RegPS = DWORD(WINAPI *)(const GUID *, DWORD, HANDLE, PVOID *);
+  if (HMODULE pp = LoadLibraryW(L"powrprof.dll"))
+    if (auto reg = reinterpret_cast<RegPS>(reinterpret_cast<void *>(GetProcAddress(pp, "PowerSettingRegisterNotification")))) {
+      PVOID h = nullptr, h2 = nullptr;
+      reg(&kDisplayState, kCallback, &params, &h);  // (each sends its state at once)
+      reg(&kPowerSource, kCallback, &params, &h2);
+    }
+}
+
 inline void loop() {
   State &s = st();
   int64_t last = mono_ms();
+  ULONGLONG last_wall = GetTickCount64();
+  watch_power();
   for (;;) {
     const bool crash = WaitForSingleObject(s.crash_event, 500) == WAIT_OBJECT_0;
     if (crash) {
@@ -184,9 +266,13 @@ inline void loop() {
       return;  // (budget spent: the crash goes on)
     }
     const int64_t t = mono_ms();
-    const bool late = t - last > 3000;  // this pass came late: the system was stalled or asleep; check nothing
-    last = t;
-    if (late || IsDebuggerPresent()) {
+    const ULONGLONG wall = GetTickCount64();
+    // this pass came late (the system was stalled, asleep, or the program frozen by Modern Standby): check nothing,
+    // and give everything kWakeQuietMs to get going again
+    const bool late = t - last > 3000 || wall - last_wall > 3000;
+    last = t, last_wall = wall;
+    if (late) quiet_for(kWakeQuietMs);
+    if (late || s.suspending || s.screen_off || t < s.quiet_until.load() || IsDebuggerPresent()) {
       if (s.main_beat.load()) s.main_beat = t;
       continue;
     }
@@ -277,6 +363,9 @@ inline void start(std::function<std::wstring()> extra_args) {
   std::signal(SIGABRT, detail::on_abort);
   std::thread(detail::loop).detach();
 }
+
+// Where power events go (the app's log); call before start()
+inline void set_note(std::function<void(const char *)> f) { detail::st().note = std::move(f); }
 
 // The window + engine thread is alive (its timers)
 inline void beat() { detail::st().main_beat = mono_ms(); }

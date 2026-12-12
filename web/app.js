@@ -844,6 +844,12 @@ views.settings = (el, arg) => {
         are patched over from the picture either side, and a badly broken line is redrawn from the lines above and below it.
         Little to gain with Diversity on or a strong signal: leave it off there. Adds no delay.</div></div>
         <input type="checkbox" class="switch" data-s="repair"></div>
+      <div class="setting"><div><div class="setting-t">Noise filter <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">When the signal gets weak (long range, behind things) and the sync turns noisy, a narrow filter comes in
+        ahead of the FM demodulator by itself, so less of the noise reaches it: fewer sparkles and less snow, but softer fine
+        detail, and it goes back out once the sync has been clean for about a second. Off: the full-width demodulator at any
+        signal, to compare at range. Leave it on unless you're testing. Adds no delay.</div></div>
+        <input type="checkbox" class="switch" data-s="noise_filter"></div>
       <div class="setting"><div><div class="setting-t">Comb filter</div>
         <div class="setting-d">Separates colour from brightness by comparing each line with the lines above and below it (NTSC and
         PAL): fine detail stays sharp, with no rainbow fringes or echo rings on OSD text and edges. Off: the classic notch
