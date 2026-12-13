@@ -40,6 +40,19 @@ public:
   // Sharp scaling (Settings -> Picture): the picture scaled up to the window bicubic (Catmull-Rom) instead of
   // bilinear. Only the rows that changed are scaled again, so it costs about the same as bilinear. Any thread.
   void set_sharp_scaling(bool on) { _hq = on; }
+  // Picture size (Settings -> Picture, or A in the window): 0 fit (its own shape, as big as fits, bars where the
+  // window's shape differs), 1 stretch (the whole window, the shape follows it), 2 zoom (the whole window, its shape
+  // kept: the edges that don't fit are cut off). Any thread.
+  void set_scale(int s) { _scale = s; }
+  // No tearing (Settings -> Picture, or V in the window): only finished pictures go to the screen, each shown whole
+  // at the screen's next refresh (a present per picture instead of up to ~2000 a second), so there is no seam
+  // between the new picture and the one before. Off: every few lines straight to the screen, tearing allowed (lowest
+  // delay; where the new lines meet the old ones rolls slowly up or down the screen, as the camera's 59.94 pictures a
+  // second and the screen's ~60 refreshes drift past each other). Any thread.
+  void set_vsync(bool on) { _vsync = on; }
+  // A / V in the window: true once each (the app moves its setting on and saves it)
+  bool take_scale_request() { return _scale_req.exchange(false); }
+  bool take_vsync_request() { return _vsync_req.exchange(false); }
   // the DVR: true once after R or the record button (the app toggles recording of slot()); whether slot() records
   bool take_record_request() { return _rec_req.exchange(false); }
   void set_recording(bool on) { _recording = on; }
@@ -61,6 +74,8 @@ public:
   struct Stats {
     bool tearing = false;     // the display takes presents mid-scan (DXGI tearing support)
     bool direct = false;      // full screen: no compositor in the way
+    bool vsync = false;       // No tearing: a present per screen refresh
+    float hz = 0;             // the screen's refresh rate (No tearing: measured; 0 = not known)
     float presents_s = 0;     // presents per second
     float lines_s = 0;        // picture lines per second arriving
     // in the app: from a line's samples arriving over USB to the present that first shows it (the oldest line
@@ -76,6 +91,8 @@ private:
   std::atomic<int> _slot{0};
   std::atomic<bool> _wide{false};
   std::atomic<bool> _hq{false};  // set_sharp_scaling()
+  std::atomic<int> _scale{0};    // set_scale()
+  std::atomic<bool> _vsync{false}, _scale_req{false}, _vsync_req{false};
   std::atomic<bool> _rec_req{false}, _recording{false};
   std::atomic<int64_t> _beat{0};               // watchdog::mono_ms() of the window thread's last pass round its loop
   std::atomic<bool> _fs{false}, _want_fs{false}, _want_front{false};
@@ -95,15 +112,20 @@ private:
   int _lastf = -1, _lastk = 0;
   struct Pend {
     int f, k;
+    double t;  // Line::t_s
   };
   std::vector<Pend> _pend;  // lines in since the last frame
+  // No tearing: _pend[0, _cut) are the lines up to the end of the newest finished picture (the rest wait for theirs);
+  // whether the field coming in has finished (its last line in), and finished pictures so far
+  size_t _cut = 0;
+  bool _done = false;
+  uint64_t _finished = 0;
   int _w = 0, _h = 0;
   bool _resized = false, _clear_req = false;
   uint32_t _since_signal = 0;
   std::string _title, _err;
   bool _title_dirty = false;
   uint64_t _lines = 0;
-  double _pend_old = 0;  // arrival of the oldest line not yet presented (0 = none)
   Stats _st;
 };
 

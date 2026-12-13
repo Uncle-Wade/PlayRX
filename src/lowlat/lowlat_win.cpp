@@ -1,10 +1,20 @@
 // AnalogRX low latency mode: the Direct3D 11 window (see lowlat.h).
 //
 // The window thread waits for lines (an event set every few lines by line()), uploads just the rows that changed
-// into a texture, draws it letterboxed 4:3 and presents at once (sync interval 0, tearing allowed). The swap chain
-// is flip model with a frame latency of 1, waited on before each frame, so presents never queue up behind the
-// display: when the compositor is in the way (a window) it is one refresh behind at most; full screen, the
-// display shows each present as it scans.
+// into a texture, draws it (fit, stretched or zoomed: set_scale()) and presents at once (sync interval 0, tearing
+// allowed). The swap chain is flip model with a frame latency of 1, waited on before each frame, so presents never
+// queue up behind the display: when the compositor is in the way (a window) it is one refresh behind at most; full
+// screen, the display shows each present as it scans.
+//
+// No tearing (set_vsync()): line() wakes the thread only when a field has finished (its last line in, or the next
+// field starting); the thread puts in the lines up to there (not the next field's first lines) and presents with
+// sync interval 1, so the screen shows each finished picture whole at its next refresh. Presenting lines as they
+// come, even in step with the refreshes, can't do that: the camera (59.94 pictures a second) and the screen (~60)
+// aren't in step, so any refresh would show the top of one picture over the bottom of the one before, with the seam
+// rolling slowly through the picture. The cost: a line waits for the rest of its picture and then for the refresh,
+// about one refresh more on average than tearing full screen (~17 ms at 60 Hz), half that in a window. Once in a
+// while a refresh has no new picture (the screen a little faster than the camera: one picture shown twice) or a
+// picture is passed over (slower). Nothing presented when nothing changed, in either mode.
 #include "lowlat.h"
 #include "perf.h"
 
@@ -16,6 +26,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 
@@ -103,14 +114,20 @@ constexpr wchar_t kClass[] = L"PlayLowLatency";
 
 // Smooth lines (the decoder's build_field, one line): the line between field lines p (above) and q (below), each
 // pixel averaged along whichever of 5 directions matches best, so a diagonal edge stays a clean diagonal.
+// (Each row's brightness worked out once, not ten times per pixel: the same result, several times less work.)
 void edge_interp(uint8_t *dst, const uint8_t *p, const uint8_t *q, int W) {
-  auto lum = [](const uint8_t *px) { return px[0] + 2 * px[1] + px[2]; };
+  thread_local std::vector<int> lp, lq;
+  if (static_cast<int>(lp.size()) < W) lp.resize(W), lq.resize(W);
+  for (int x = 0; x < W; x++) {
+    lp[x] = p[x * 4] + 2 * p[x * 4 + 1] + p[x * 4 + 2];
+    lq[x] = q[x * 4] + 2 * q[x * 4 + 1] + q[x * 4 + 2];
+  }
+  static constexpr int kPen[5] = {40, 32, 0, 32, 40};  // prefer straight down (24 + 8 |d|)
   for (int x = 0; x < W; x++) {
     int best = 0, bc = 1 << 30;
-    for (int d = -2; d <= 2; d++) {
-      const int xp = x + d, xq = x - d;
-      if (xp < 0 || xp >= W || xq < 0 || xq >= W) continue;
-      const int c = std::abs(lum(p + xp * 4) - lum(q + xq * 4)) + (d ? 24 + 8 * std::abs(d) : 0);  // prefer straight down
+    const int dmax = std::min({2, x, W - 1 - x});
+    for (int d = -dmax; d <= dmax; d++) {
+      const int c = std::abs(lp[x + d] - lq[x - d]) + kPen[d + 2];
       if (c < bc) bc = c, best = d;
     }
     const uint8_t *a = p + (x + best) * 4, *b = q + (x - best) * 4;
@@ -118,10 +135,93 @@ void edge_interp(uint8_t *dst, const uint8_t *p, const uint8_t *q, int W) {
   }
 }
 
+// the refresh rate of the screen a window is on, as Windows reports it (whole Hz: 59 for 59.94); 60 if unknown
+double screen_hz(HWND h) {
+  MONITORINFOEXW mi{};
+  mi.cbSize = sizeof(mi);
+  DEVMODEW dm{};
+  dm.dmSize = sizeof(dm);
+  if (GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi) &&
+      EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency >= 20 &&
+      dm.dmDisplayFrequency <= 500)
+    return dm.dmDisplayFrequency == 59 ? 59.94 : dm.dmDisplayFrequency;
+  return 60;
+}
+
+// Where the screen is in its scan (gdi32's D3DKMTGetScanLine, Windows 7 and newer), for tearing full screen: see
+// the "beam" in run(). Its own copies of the D3DKMT structures (the same layout), so no driver kit header is needed.
+struct Beam {
+  struct Open {
+    HDC hdc;
+    UINT adapter;
+    LUID luid;
+    UINT source;
+  };
+  struct Scan {
+    UINT adapter, source;
+    BOOLEAN vblank;
+    UINT line;
+  };
+  struct Close {
+    UINT adapter;
+  };
+  using Fn = LONG(APIENTRY *)(void *);
+  Fn open_ = nullptr, scan_ = nullptr, close_ = nullptr;
+  UINT adapter = 0, source = 0;
+  int height = 0;
+  HMONITOR mon = nullptr;
+  bool ok = false;
+  Beam() {
+    HMODULE g = GetModuleHandleW(L"gdi32.dll");
+    if (!g) g = LoadLibraryW(L"gdi32.dll");
+    if (!g) return;
+    open_ = reinterpret_cast<Fn>(reinterpret_cast<void *>(GetProcAddress(g, "D3DKMTOpenAdapterFromHdc")));
+    scan_ = reinterpret_cast<Fn>(reinterpret_cast<void *>(GetProcAddress(g, "D3DKMTGetScanLine")));
+    close_ = reinterpret_cast<Fn>(reinterpret_cast<void *>(GetProcAddress(g, "D3DKMTCloseAdapter")));
+  }
+  ~Beam() { detach(); }
+  void detach() {
+    if (ok && close_) {
+      Close c{adapter};
+      close_(&c);
+    }
+    ok = false;
+  }
+  // the screen the window is on (again only when it changed)
+  void attach(HMONITOR m) {
+    if (m == mon) return;
+    detach();
+    mon = m;
+    if (!open_ || !scan_) return;
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(m, &mi)) return;
+    DEVMODEW dm{};
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) || dm.dmPelsHeight < 100) return;
+    height = static_cast<int>(dm.dmPelsHeight);
+    HDC dc = CreateDCW(nullptr, mi.szDevice, nullptr, nullptr);
+    if (!dc) return;
+    Open o{dc, 0, {}, 0};
+    if (open_(&o) == 0) adapter = o.adapter, source = o.source, ok = true;
+    DeleteDC(dc);
+  }
+  // how far down its picture the screen is scanning (0 .. 1), or -1 in the vertical blank; false: not known
+  bool where(double &f) {
+    if (!ok) return false;
+    Scan sc{adapter, source, 0, 0};
+    if (scan_(&sc) != 0) return false;
+    f = sc.vblank ? -1.0 : std::min(1.0, static_cast<double>(sc.line) / height);
+    return true;
+  }
+};
+
 // the window procedure's state (one window per thread)
 struct Win {
   bool resized = false, closed = false, toggle_fs = false, leave_fs = false;
   bool record = false;     // R, or a click on the record button
+  bool scale = false;      // A: the next picture size
+  bool vsync = false;      // V: No tearing on / off
   bool moved = false;      // the mouse moved (the record button shows)
   RECT btn{};              // where the record button is drawn (empty: not shown)
 };
@@ -159,6 +259,14 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
       }
       if (w && wp == 'R' && !(lp & (1 << 30))) {  // not the key's auto-repeat
         w->record = true;
+        return 0;
+      }
+      if (w && wp == 'A' && !(lp & (1 << 30))) {
+        w->scale = true;
+        return 0;
+      }
+      if (w && wp == 'V' && !(lp & (1 << 30))) {
+        w->vsync = true;
         return 0;
       }
       break;
@@ -215,6 +323,7 @@ void LowLatWindow::clear() {
     std::lock_guard<std::mutex> l(_m);
     _clear_req = true;
     _pend.clear();
+    _cut = 0;
     for (auto &s : _stamp) std::fill(s.begin(), s.end(), 0);
   }
   if (_event) SetEvent(_event);
@@ -234,23 +343,30 @@ void LowLatWindow::line(int n, const kp::Line &ln) {
         _stamp[f].assign(A, 0);
       }
       _pend.clear();
+      _cut = 0;
       _resized = true;
     }
     if (ln.row < 0 || ln.row >= A) return;
-    // a new pass of a field: the other field came in between, or the lines started again from the top
+    // a new pass of a field: the other field came in between, or the lines started again from the top. The field
+    // before has finished, if its last line didn't say so (a weak signal can lose it)
     const int f = ln.field ? 1 : 0, k = ln.row;
-    if (f != _lastf || k + 8 < _lastk) _pass[f]++;
+    const bool vsync = _vsync.load(std::memory_order_relaxed);
+    if (f != _lastf || k + 8 < _lastk) {
+      _pass[f]++;
+      if (!_done && !_pend.empty()) _cut = _pend.size(), _finished++, signal = vsync;
+      _done = false;
+    }
     _lastf = f;
     _lastk = k;
     const size_t rowb = static_cast<size_t>(W) * 4;
     std::memcpy(_fld[f].data() + k * rowb, ln.data, rowb);
     _stamp[f][k] = _pass[f];
-    _pend.push_back({f, k});
+    _pend.push_back({f, k, ln.t_s});
     _lines++;
-    if (_pend_old == 0 && ln.t_s > 0) _pend_old = ln.t_s;
-    if (++_since_signal >= 8) {  // ~0.5 ms of picture: present it
+    if (k == A - 1 && !_done) _done = true, _cut = _pend.size(), _finished++, signal = vsync;  // the field's last line
+    if (++_since_signal >= 8) {  // ~0.5 ms of picture: present it (No tearing: only when a picture finishes)
       _since_signal = 0;
-      signal = true;
+      signal = signal || !vsync;
     }
   }
   if (signal) SetEvent(_event);
@@ -449,6 +565,17 @@ void LowLatWindow::run() {
     KP_LOGI("low latency window: open (tearing %s)", tearing ? "allowed" : "not supported: one refresh behind");
   }
   using clk = std::chrono::steady_clock;
+
+  auto pump = [&] {
+    MSG msg;
+    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&msg);
+      DispatchMessageW(&msg);
+    }
+  };
+  double hz = screen_hz(hwnd);  // (for the UI)
+  uint64_t finished_seen = 0;
+  auto finished_at = clk::now();  // (No tearing: the last finished picture; lines with none for 100 ms go anyway)
   auto t0 = clk::now();
   uint64_t presents = 0, lines0 = 0, seen_lines = 0;
   double pend_old = 0, age_sum = 0, age_max = 0;
@@ -460,7 +587,22 @@ void LowLatWindow::run() {
   };
   std::vector<Job> jobs;
   std::vector<uint8_t> work, frame;  // the lines copied out; the picture (window thread only)
-  bool first = true, blanked = false;
+  bool first = true, blanked = false, was_vsync = false;
+  bool have_slot = false;  // (waited the swap chain's waitable for the next present; see there)
+  // Tearing full screen, the beam: the screen scans down its picture at about the rate the camera's lines come in
+  // (60 vs 59.94 a second), so where the two meet, a present every few lines raced the scan: each block of new
+  // lines went up either just before the scan reached it (shown) or just after (the picture before shown there
+  // instead), block after block, a stack of seams that rolled slowly through the picture. Now, once a present
+  // would put new lines where the scan has already been, nothing more is presented until the scan starts again at
+  // the top: one clean seam per refresh, and every line still on screen as soon as the scan can show it.
+  Beam beam;
+  beam.attach(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+  bool conceded = false;  // (the new lines wait for the next scan)
+  double beam_last = -1;
+  auto beam_seen = clk::now();
+  uint64_t held = 0;
+  int acc_lo = 1 << 30, acc_hi = 0;  // the texture rows changed since the last present
+  int last_look = -1, title_key = -1;  // (scale, shape, sharp scaling, the record button: drawn again when one changes)
   int stat_n = 0;  // (once-a-second rounds, for the log every 30)
   auto moved_at = clk::now() - std::chrono::hours(1);  // the mouse last moved (the record button)
   auto placed_at = clk::now() - std::chrono::hours(1);
@@ -473,21 +615,21 @@ void LowLatWindow::run() {
       if (!fullscreen) GetWindowRect(hwnd, &p);
       if (p.right > p.left && p.bottom > p.top) _px = p.left, _py = p.top, _pw = p.right - p.left, _ph = p.bottom - p.top, _pok = true;
     }
-    // window messages, then wait for lines (or a message, or 100 ms)
-    MSG msg;
-    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-      TranslateMessage(&msg);
-      DispatchMessageW(&msg);
-    }
+    // window messages, then wait for lines (or a message, or 100 ms); No tearing: for a finished picture
+    pump();
     if (win.toggle_fs) win.toggle_fs = false, set_fullscreen(!fullscreen);
     if (win.leave_fs) win.leave_fs = false, set_fullscreen(false);
     if (_want_fs.exchange(false)) set_fullscreen(true);  // (a restart: the pilot was full screen)
     if (_want_front.exchange(false)) watchdog::bring_to_front(hwnd);  // (a restart: in front of the others)
     if (win.record) win.record = false, _rec_req = true, moved_at = clk::now();
+    if (win.scale) win.scale = false, _scale_req = true;
+    if (win.vsync) win.vsync = false, _vsync_req = true;
     if (win.moved) win.moved = false, moved_at = clk::now();
     const bool btn_up = clk::now() - moved_at < std::chrono::milliseconds(kBtnShowMs);
     if (fullscreen && btn_up != cursor) ShowCursor(btn_up ? TRUE : FALSE), cursor = btn_up;
     if (win.closed || _quit) break;
+    const bool vsync = _vsync.load(std::memory_order_relaxed);
+    bool redraw = first;  // the whole window to be drawn again even with no new lines
     if (win.resized) {
       win.resized = false;
       release(rtv);
@@ -496,12 +638,20 @@ void LowLatWindow::run() {
       GetClientRect(hwnd, &cr);
       sc->ResizeBuffers(0, std::max<LONG>(cr.right, 1), std::max<LONG>(cr.bottom, 1), DXGI_FORMAT_UNKNOWN, sc_flags);
       make_rtv();
+      redraw = true;
     } else if (!first) {
       HANDLE hs[1] = {static_cast<HANDLE>(_event)};
       MsgWaitForMultipleObjects(1, hs, FALSE, 100, QS_ALLINPUT);
     }
-    // the swap chain is ready for another frame (returns at once unless the display is behind)
-    if (waitable) WaitForSingleObjectEx(waitable, 50, TRUE);
+    if (vsync != was_vsync) {
+      was_vsync = vsync;
+      redraw = true;
+      KP_LOGI("low latency window: %s", vsync ? "no tearing (finished pictures, at the screen's refresh)" : "tearing allowed (lowest delay)");
+    }
+    // the swap chain is ready for another frame (returns at once unless the display is behind). The waitable is a
+    // count, one per frame the display has taken: waited on once per present, no more. A round that presents nothing
+    // keeps the one it has for the next (waiting again then found none, and sat out the 50 ms: a stall each time)
+    if (waitable && !have_slot) have_slot = WaitForSingleObjectEx(waitable, 50, TRUE) == WAIT_OBJECT_0;
     first = false;
 
     // the rows that changed since the last frame, into the texture
@@ -552,9 +702,18 @@ void LowLatWindow::run() {
       const int A = th / 2;
       const size_t rowb = static_cast<size_t>(tw) * 4;
       jobs.clear();
+      // No tearing: the lines up to the end of the newest finished picture (none if none has finished since, unless
+      // nothing has for 100 ms: a signal too broken to finish one still shows)
+      size_t take = _pend.size();
+      if (vsync) {
+        if (_finished != finished_seen) finished_seen = _finished, finished_at = clk::now(), take = _cut;
+        else if (clk::now() - finished_at < std::chrono::milliseconds(100)) take = 0;
+      }
+      take = std::min(take, _pend.size());
       if (A > 0) {
-        if (work.size() < _pend.size() * 3 * rowb) work.resize(_pend.size() * 3 * rowb);
-        for (const auto &p : _pend) {
+        if (work.size() < take * 3 * rowb) work.resize(take * 3 * rowb);
+        for (size_t pi = 0; pi < take; pi++) {
+          const Pend &p = _pend[pi];
           Job j{p.f, p.k, {false, true, false}};
           uint8_t *dst = work.data() + jobs.size() * 3 * rowb;
           for (int d = -1; d <= 1; d++) {
@@ -566,13 +725,21 @@ void LowLatWindow::run() {
           jobs.push_back(j);
         }
       }
-      _pend.clear();
+      // (kept over rounds that present nothing: the beam's held lines count from when they came in)
+      for (size_t pi = 0; pi < take; pi++)
+        if (_pend[pi].t > 0 && (pend_old == 0 || _pend[pi].t < pend_old)) pend_old = _pend[pi].t;
+      _pend.erase(_pend.begin(), _pend.begin() + static_cast<std::ptrdiff_t>(take));
+      _cut = _cut > take ? _cut - take : 0;
       smooth = kp::smooth_lines_on();
-      pend_old = _pend_old;
-      _pend_old = 0;
-      if (_title_dirty) {
+      // the caption: the pilot, and how the window is set (both switch from the keyboard here)
+      const int set_key = std::clamp(_scale.load(std::memory_order_relaxed), 0, 2) * 2 + (vsync ? 1 : 0);
+      if (_title_dirty || set_key != title_key) {
         _title_dirty = false;
-        SetWindowTextW(hwnd, wide(_title + "  —  low latency  ·  F11 / double-click: full screen  ·  R: record").c_str());
+        title_key = set_key;
+        static const char *const kSize[] = {"fit", "stretch", "zoom"};
+        SetWindowTextW(hwnd, wide(_title + "  —  low latency  ·  Tearing (V): " + (vsync ? "off" : "on") +
+                                  "  ·  Picture size (A): " + kSize[set_key / 2] +
+                                  "  ·  F11 / double-click: full screen  ·  R: record").c_str());
       }
     }
 
@@ -607,31 +774,66 @@ void LowLatWindow::run() {
           else if (!upper && j.k == 0) put(0, cur);
         }
         if (y + 1 < th) {
-          if (j.has[2]) between(y + 1, cur, below);
+          // (when the line below is in this round too, it fills the line between: the same result, done once)
+          const bool next_does_it = i + 1 < jobs.size() && jobs[i + 1].f == j.f && jobs[i + 1].k == j.k + 1;
+          if (j.has[2]) {
+            if (!next_does_it) between(y + 1, cur, below);
+          }
           else if (upper && j.k == A - 1) put(th - 1, cur);
         }
       }
     }
-    int up_lo = 0, up_hi = 0;  // the texture rows uploaded this round (sharp scaling rescales just those)
     if (tex && dhi > dlo) {
       const int lo = std::max(dlo, 0), hi = std::min(dhi, th);
       if (hi > lo) {
-        up_lo = lo, up_hi = hi;
+        acc_lo = std::min(acc_lo, lo), acc_hi = std::max(acc_hi, hi);
         const D3D11_BOX box{0, static_cast<UINT>(lo), 0, static_cast<UINT>(tw), static_cast<UINT>(hi), 1};
         ctx->UpdateSubresource(tex, 0, &box, frame.data() + static_cast<size_t>(lo) * tw * 4, tw * 4, 0);
       }
     }
 
-    // draw: the picture 4:3 in the middle, black around it (a 16:9 camera: 16:9 inside that 4:3 box)
-    if (rtv) {
-      RECT cr;
-      GetClientRect(hwnd, &cr);
-      const float W = static_cast<float>(std::max<LONG>(cr.right, 1)), H = static_cast<float>(std::max<LONG>(cr.bottom, 1));
-      const float pw = std::min(W, H * 4.f / 3.f), ph = pw * (_wide.load() ? 9.f / 16.f : 3.f / 4.f);
+    // draw: the picture 4:3 (a 16:9 camera: 16:9) in the middle, black around it; stretched to the window; or
+    // zoomed to fill it, cut off where it doesn't fit (set_scale()). Only when something changed.
+    const int scale = std::clamp(_scale.load(std::memory_order_relaxed), 0, 2);
+    const bool wide16 = _wide.load(), hq_on = _hq.load(std::memory_order_relaxed);
+    const bool rec = _recording.load();
+    const bool show_btn = rec || clk::now() - moved_at < std::chrono::milliseconds(kBtnShowMs);
+    const int look = scale | (wide16 ? 4 : 0) | (hq_on ? 8 : 0) | (show_btn ? 16 : 0) | (rec ? 32 : 0);
+    if (look != last_look) last_look = look, redraw = true;
+    RECT cr;
+    GetClientRect(hwnd, &cr);
+    const float W = static_cast<float>(std::max<LONG>(cr.right, 1)), H = static_cast<float>(std::max<LONG>(cr.bottom, 1));
+    const float a = wide16 ? 16.f / 9.f : 4.f / 3.f;
+    float pw = W, ph = H;  // (1: stretched)
+    if (scale == 0) pw = std::min(W, H * a), ph = pw / a;
+    else if (scale == 2) pw = std::max(W, H * a), ph = pw / a;
+    // the beam (see above): only tearing full screen (in a window the compositor shows one whole frame a refresh)
+    bool hold = false;
+    if (fullscreen && !vsync && tearing && beam.ok && acc_hi > acc_lo && th > 0) {
+      double f;
+      if (beam.where(f)) {
+        const auto now = clk::now();
+        // a new scan: the blank, back nearer the top, or long enough since the last look for one to have begun
+        if (f < 0 || f < beam_last || now - beam_seen > std::chrono::milliseconds(12)) conceded = false;
+        beam_last = f;
+        beam_seen = now;
+        if (!conceded && f >= 0) {
+          // the first new line's place down the screen, against where the scan will be when the present is up
+          // (~1.2 ms on: the drawing and the flip)
+          const double top = ((H - ph) / 2 + static_cast<double>(acc_lo) * ph / th) / H;
+          if (top < f + 0.0012 * hz) conceded = true;
+        }
+        hold = conceded && !redraw;
+        if (hold) held++;
+      }
+    }
+    if (rtv && !hold && (redraw || acc_hi > acc_lo)) {
+      const int up_lo = acc_hi > acc_lo ? acc_lo : 0, up_hi = acc_hi > acc_lo ? acc_hi : 0;  // (since the last present)
+      acc_lo = 1 << 30, acc_hi = 0;
       const float black[4] = {0, 0, 0, 1};
       ctx->OMSetRenderTargets(1, &rtv, nullptr);
       ctx->ClearRenderTargetView(rtv, black);
-      const bool hq = _hq.load(std::memory_order_relaxed) && ps_hq && ps_copy && scissor;
+      const bool hq = hq_on && ps_hq && ps_copy && scissor;
       if (!hq && big) release(big_rtv), release(big_srv), release(big), bw = bh = 0;  // switched off: its memory back
       if (srv && hq) {
         // whole pixels, so the copy is pixel for pixel
@@ -700,8 +902,6 @@ void LowLatWindow::run() {
         ctx->Draw(3, 0);
       }
       // the record button, top right: while the mouse moves, and as a red dot while recording
-      const bool rec = _recording.load();
-      const bool show_btn = rec || clk::now() - moved_at < std::chrono::milliseconds(kBtnShowMs);
       win.btn = RECT{};
       if (show_btn && ps_idle && ps_rec) {
         const int s = btn_size(cr.bottom), m = s / 2;
@@ -714,18 +914,20 @@ void LowLatWindow::run() {
         ctx->PSSetShader(rec ? ps_rec : ps_idle, nullptr, 0);
         ctx->Draw(3, 0);
       }
-      const HRESULT hr = sc->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
+      const HRESULT hr = vsync ? sc->Present(1, 0) : sc->Present(0, tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
       if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
         fail("the graphics device was lost: open low latency again");
         break;
       }
       presents++;
+      have_slot = false;
       if (pend_old > 0) {
         const double age = std::chrono::duration<double>(clk::now().time_since_epoch()).count() - pend_old;
         age_sum += age;
         age_max = std::max(age_max, age);
         age_n++;
       }
+      pend_old = 0;
     }
 
     // once a second: the numbers for the UI
@@ -735,16 +937,28 @@ void LowLatWindow::run() {
       std::lock_guard<std::mutex> l(_m);
       _st.tearing = tearing;
       _st.direct = fullscreen;
+      _st.vsync = vsync;
+      hz = screen_hz(hwnd);
+      _st.hz = static_cast<float>(hz);
       _st.presents_s = static_cast<float>(presents / dt);
       _st.lines_s = static_cast<float>((_lines - lines0) / dt);
       _st.age_ms = age_n ? static_cast<float>(age_sum / age_n * 1e3) : 0.f;
       _st.age_max_ms = static_cast<float>(age_max * 1e3);
-      if (++stat_n % 30 == 0)  // for the log: how hard the window is working (full screen with tearing presents
-                               // as often as lines come in, which the graphics chip shares the laptop's power for)
-        KP_LOGI("low latency window: %.0f presents/s, %s, pictures %.1f ms old on average (at most %.1f ms)",
-                _st.presents_s, fullscreen ? "full screen" : "in a window", _st.age_ms, _st.age_max_ms);
+      if (++stat_n % 30 == 0) {  // for the log: how hard the window is working (full screen with tearing presents
+                                 // as often as lines come in, which the graphics chip shares the laptop's power for)
+        char how[64];
+        std::snprintf(how, sizeof(how), "%s, screen %.2f Hz", vsync ? "no tearing" : "tearing allowed", hz);
+        char bm[64] = "";
+        if (fullscreen && !vsync)
+          std::snprintf(bm, sizeof(bm), beam.ok ? ", held for the next scan %llu times" : ", the scan position unknown",
+                        static_cast<unsigned long long>(held));
+        KP_LOGI("low latency window: %.0f presents/s, %s, %s, pictures %.1f ms old on average (at most %.1f ms)%s",
+                _st.presents_s, fullscreen ? "full screen" : "in a window", how, _st.age_ms, _st.age_max_ms, bm);
+      }
       age_sum = age_max = 0;
       age_n = 0;
+      held = 0;
+      beam.attach(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));  // (moved to another screen)
       presents = 0;
       lines0 = _lines;
       t0 = now;

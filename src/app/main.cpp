@@ -298,6 +298,8 @@ struct Settings {
   int battery = 0;          // battery saver (Settings -> Picture): 0 off, 1 light, 2 30 fps, 3 max (Radio::set_battery)
   bool hd = false;          // HD picture on every feed (Live view's HD button): steady picture, channel filter
   bool sharp_scaling = false; // Sharp scaling (Settings -> Picture): the low latency window scaled up bicubic, not bilinear
+  int lowlat_scale = 0;       // Low latency window picture size (Settings -> Picture, A there): 0 fit, 1 stretch, 2 zoom
+  bool lowlat_vsync = false;  // No tearing (Settings -> Picture, V there): the low latency window a picture per refresh
   bool sharp_osd = false;   // Sharp OSD (Settings -> Picture): clean colour at sharp edges + still weave (full vertical detail where still)
   bool usb3_recovery = true; // USB 3 recovery (Settings -> Receivers): free a locked-up adapter USB link in place (wsdr::set_usb3_recovery)
   // a race without a heat loaded (Start race on whoever is in the slots): its format
@@ -710,7 +712,7 @@ void save_settings() {
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
     << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync << "\nrh_skip=" << s.rh_skip
     << "\nrh_control=" << s.rh_control << "\nrh_mode=" << s.rh_mode << "\nnode_mode=" << s.node_mode << "\nnode_name=" << s.node_name
-    << "\nnodes=" << s.nodes << "\nlowlat_solo=" << s.lowlat_solo << "\n";
+    << "\nnodes=" << s.nodes << "\nlowlat_solo=" << s.lowlat_solo << "\nlowlat_scale=" << s.lowlat_scale << "\nlowlat_vsync=" << s.lowlat_vsync << "\n";
   write_file_safe(settings_path(), f.str());
 }
 
@@ -852,6 +854,10 @@ void load_settings() {
       g_settings.rh_mode = v == "crossings" ? "crossings" : "laps";
     } else if (k == "lowlat_solo") {
       g_settings.lowlat_solo = v == "1";
+    } else if (k == "lowlat_scale") {
+      g_settings.lowlat_scale = std::clamp(std::atoi(v.c_str()), 0, 2);
+    } else if (k == "lowlat_vsync") {
+      g_settings.lowlat_vsync = v == "1";
     }
   }
 }
@@ -865,7 +871,7 @@ std::string settings_json() {
   o << "],\"lan\":" << b(s.lan) << ",\"lan_active\":" << b(g_app.lan) << ",\"port\":" << g_feeds.port()
     << ",\"guided\":" << b(s.guided) << ",\"auto_gate\":" << b(s.auto_gate)
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
-    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"filter20\":" << b(s.filter20) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << s.auto_fps << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"sharp_scaling\":" << b(s.sharp_scaling) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"noise_filter\":" << b(s.noise_filter) << ",\"quick_mode\":" << q(s.quick_mode)
+    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"filter20\":" << b(s.filter20) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << s.auto_fps << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"sharp_scaling\":" << b(s.sharp_scaling) << ",\"lowlat_scale\":" << s.lowlat_scale << ",\"lowlat_vsync\":" << b(s.lowlat_vsync) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"noise_filter\":" << b(s.noise_filter) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on) << ",\"obs_sources\":" << b(s.obs_sources)
     << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"dvr_hevc\":" << b(s.dvr_hevc) << ",\"dvr_quality\":" << s.dvr_quality << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
@@ -928,6 +934,14 @@ void apply_settings(const std::string &body) {
   if (jhas(body, "sharp_scaling")) {
     s.sharp_scaling = jbool(body, "sharp_scaling");
     KP_LOGI("sharp scaling %s", s.sharp_scaling ? "on" : "off");  // the low latency window picks it up on the next tick
+  }
+  if (jhas(body, "lowlat_scale")) {
+    s.lowlat_scale = std::clamp(static_cast<int>(jnum(body, "lowlat_scale")), 0, 2);
+    KP_LOGI("low latency window picture size: %s", s.lowlat_scale == 1 ? "stretch" : s.lowlat_scale == 2 ? "zoom" : "fit");
+  }
+  if (jhas(body, "lowlat_vsync")) {
+    s.lowlat_vsync = jbool(body, "lowlat_vsync");
+    KP_LOGI("low latency window no tearing: %s", s.lowlat_vsync ? "on" : "off");
   }
   if (jhas(body, "sharp_osd")) {
     s.sharp_osd = jbool(body, "sharp_osd");
@@ -1282,6 +1296,19 @@ void lowlat_tick() {
   const int L = g_lowlat.slot();
   g_lowlat.set_wide(L >= 1 && L <= kMaxSlots && g_wide[L].load());
   g_lowlat.set_sharp_scaling(g_settings.sharp_scaling);
+  // A / V in the window: the next picture size, No tearing on or off (saved, as from Settings)
+  if (g_lowlat.take_scale_request()) {
+    g_settings.lowlat_scale = (g_settings.lowlat_scale + 1) % 3;
+    save_settings();
+    KP_LOGI("low latency window picture size: %s (A)", g_settings.lowlat_scale == 1 ? "stretch" : g_settings.lowlat_scale == 2 ? "zoom" : "fit");
+  }
+  if (g_lowlat.take_vsync_request()) {
+    g_settings.lowlat_vsync = !g_settings.lowlat_vsync;
+    save_settings();
+    KP_LOGI("low latency window no tearing: %s (V)", g_settings.lowlat_vsync ? "on" : "off");
+  }
+  g_lowlat.set_scale(g_settings.lowlat_scale);
+  g_lowlat.set_vsync(g_settings.lowlat_vsync);
   // the low latency window's record button (or R there): recording of its pilot on or off
   if (g_lowlat.take_record_request() && L >= 1 && L <= kMaxSlots) {
     if (g_dvr.recording(L)) {
@@ -2615,7 +2642,8 @@ std::string state_json() {
   {
     const auto ls = g_lowlat.stats();
     lowlat = "{\"supported\":true,\"slot\":" + std::to_string(g_lowlat.slot()) + ",\"tearing\":" + (ls.tearing ? "true" : "false") +
-             ",\"fullscreen\":" + (ls.direct ? "true" : "false") + ",\"presents\":" + num(ls.presents_s, 0) +
+             ",\"fullscreen\":" + (ls.direct ? "true" : "false") + ",\"vsync\":" + (ls.vsync ? "true" : "false") +
+             ",\"hz\":" + num(ls.hz, 2) + ",\"presents\":" + num(ls.presents_s, 0) +
              ",\"lines\":" + num(ls.lines_s, 0) + ",\"age_ms\":" + num(ls.age_ms, 2) + ",\"age_max_ms\":" + num(ls.age_max_ms, 2) +
              ",\"solo\":" + (g_settings.lowlat_solo ? "true" : "false") + ",\"error\":" + q(ls.error) + "}";
   }

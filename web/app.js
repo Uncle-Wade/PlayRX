@@ -251,7 +251,7 @@ views.live = (el, arg) => {
     if (ll.error && !on) llBtn.title = 'Low latency: ' + ll.error;
     const stat = $('#live-llstat', el), solo = $('#live-llsolo', el), box = solo.querySelector('input');
     stat.classList.toggle('hidden', !on);
-    const st = on ? (ll.age_ms ? `${ll.age_ms.toFixed(1)} ms in app · worst ${ll.age_max_ms.toFixed(1)}` : 'waiting for a picture') + (ll.fullscreen ? ' · full screen' : ' · windowed (F11 there)') : '';
+    const st = on ? (ll.age_ms ? `${ll.age_ms.toFixed(1)} ms in app · worst ${ll.age_max_ms.toFixed(1)}` : 'waiting for a picture') + (ll.fullscreen ? ' · full screen' : ' · windowed (F11 there)') + (ll.vsync ? ' · no tearing' + (ll.hz ? ` (${ll.hz.toFixed(0)} Hz)` : '') : '') : '';
     if (stat.textContent !== st) stat.textContent = st;
     solo.classList.toggle('hidden', !ll.supported);
     if (document.activeElement !== box) box.checked = !!ll.solo;
@@ -861,6 +861,23 @@ views.settings = (el, arg) => {
         changed are scaled again, so it costs the graphics chip about the same as before, and nothing on the processor.
         No delay. Off (the default): bilinear.</div></div>
         <input type="checkbox" class="switch" data-s="sharp_scaling"></div>
+      <div class="setting ${S.state?.lowlat?.supported ? '' : 'hidden'}"><div><div class="setting-t">Low latency picture size <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">How the low latency window fills the screen. <b>Fit</b>: the picture's own shape (4:3, or 16:9 for a
+        16:9 camera), as big as fits, black bars where the screen's shape differs. <b>Stretch</b>: the whole window, the
+        picture stretched to its shape (no bars). <b>Zoom</b>: the whole window with the shape kept, so the edges that don't
+        fit are cut off (OSD at the edges can go). No delay or extra work with any of them. <b>A</b> in the window
+        switches between them; the window's title bar shows which.</div></div>
+        <select class="select" data-s="lowlat_scale"><option value="0">Fit</option><option value="1">Stretch</option><option value="2">Zoom</option></select></div>
+      <div class="setting ${S.state?.lowlat?.supported ? '' : 'hidden'}"><div><div class="setting-t">No tearing <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">The low latency window: only finished pictures go to the screen, each shown whole at the screen's
+        next refresh, so there's no seam. Off (the default), lines go to the screen the moment they're decoded: the lowest
+        delay, but the camera (59.94 pictures a second) and the screen (~60) never run quite in step, so where the new
+        picture meets the one before shows as a seam that rolls slowly through the picture. On costs about one refresh
+        more delay full screen (~17 ms at 60 Hz, ~12 ms at 144 Hz), about half that in a window (~8 ms), and about every 15
+        seconds at 60 Hz a picture is shown twice or skipped as the two drift. Far less work for the graphics chip (one update per
+        picture instead of up to ~2000 a second). <b>V</b> in the window switches it; the window's title bar shows
+        it.</div></div>
+        <input type="checkbox" class="switch" data-s="lowlat_vsync"></div>
     </div></div>
     <div class="card ${S.state?.dvr?.supported ? '' : 'hidden'}" data-sec="obs" id="dvr-card"><div class="card-h"><h3>DVR</h3><div class="spacer"></div><button class="btn btn-sm" id="dvr-open">Open folder</button></div>
       <div class="card-b" style="padding-top:0;padding-bottom:0">
