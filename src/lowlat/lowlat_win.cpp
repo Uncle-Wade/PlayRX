@@ -148,7 +148,7 @@ double screen_hz(HWND h) {
   return 60;
 }
 
-// Where the screen is in its scan (gdi32's D3DKMTGetScanLine, Windows 7 and newer), for tearing full screen: see
+// Where the screen is in its scan (gdi32's D3DKMTGetScanLine, Windows 7 and newer), for tearing: see
 // the "beam" in run(). Its own copies of the D3DKMT structures (the same layout), so no driver kit header is needed.
 struct Beam {
   struct Open {
@@ -589,7 +589,7 @@ void LowLatWindow::run() {
   std::vector<uint8_t> work, frame;  // the lines copied out; the picture (window thread only)
   bool first = true, blanked = false, was_vsync = false;
   bool have_slot = false;  // (waited the swap chain's waitable for the next present; see there)
-  // Tearing full screen, the beam: the screen scans down its picture at about the rate the camera's lines come in
+  // Tearing, the beam: the screen scans down its picture at about the rate the camera's lines come in
   // (60 vs 59.94 a second), so where the two meet, a present every few lines raced the scan: each block of new
   // lines went up either just before the scan reached it (shown) or just after (the picture before shown there
   // instead), block after block, a stack of seams that rolled slowly through the picture. Now, once a present
@@ -599,6 +599,17 @@ void LowLatWindow::run() {
   beam.attach(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
   bool conceded = false;  // (the new lines wait for the next scan)
   double beam_last = -1;
+  double mon_top = 0, mon_h = 0;  // the window's screen (window coordinates), for where its lines are on it
+  auto find_mon = [&] {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi))
+      mon_top = mi.rcMonitor.top, mon_h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+  };
+  find_mon();
+  auto last_present = clk::now();
+  auto wake_at = clk::now();
+  bool wake_set = false;  // (a window, tearing: when to wake for the present before the next refresh)
   auto beam_seen = clk::now();
   uint64_t held = 0;
   int acc_lo = 1 << 30, acc_hi = 0;  // the texture rows changed since the last present
@@ -641,7 +652,13 @@ void LowLatWindow::run() {
       redraw = true;
     } else if (!first) {
       HANDLE hs[1] = {static_cast<HANDLE>(_event)};
-      MsgWaitForMultipleObjects(1, hs, FALSE, 100, QS_ALLINPUT);
+      // (a window, tearing: woken for its one present a refresh even when no lines come, as in the camera's blank)
+      DWORD ms = 100;
+      if (wake_set) {
+        const auto left = std::chrono::duration_cast<std::chrono::microseconds>(wake_at - clk::now()).count();
+        ms = left <= 0 ? 0 : static_cast<DWORD>(std::min<int64_t>(100, (left + 999) / 1000));
+      }
+      MsgWaitForMultipleObjects(1, hs, FALSE, ms, QS_ALLINPUT);
     }
     if (vsync != was_vsync) {
       was_vsync = vsync;
@@ -807,24 +824,59 @@ void LowLatWindow::run() {
     float pw = W, ph = H;  // (1: stretched)
     if (scale == 0) pw = std::min(W, H * a), ph = pw / a;
     else if (scale == 2) pw = std::max(W, H * a), ph = pw / a;
-    // the beam (see above): only tearing full screen (in a window the compositor shows one whole frame a refresh)
+    // the beam (see above): tearing full screen only. (Tried in a window too, 2026-12-14: it held nearly every
+    // round there, lines ~13 ms old instead of ~1, and the blocks Wade sees in a window stayed. Why they happen in a
+    // window is not known yet.)
     bool hold = false;
-    if (fullscreen && !vsync && tearing && beam.ok && acc_hi > acc_lo && th > 0) {
+    if (fullscreen && !vsync && tearing && beam.ok && acc_hi > acc_lo && th > 0 && mon_h > 0) {
       double f;
       if (beam.where(f)) {
         const auto now = clk::now();
-        // a new scan: the blank, back nearer the top, or long enough since the last look for one to have begun
-        if (f < 0 || f < beam_last || now - beam_seen > std::chrono::milliseconds(12)) conceded = false;
+        // a new scan (the blank, back nearer the top, or long enough since the last look for one to have begun):
+        // everything held goes up now, unchecked. (Checking it first held it again: the held lines start near the
+        // top, where the new scan is, so it waited out scan after scan until a look happened to land in the blank,
+        // and with no lines coming in the camera's own blank, that could take half a second.)
+        const bool new_scan = f < 0 || f < beam_last || now - beam_seen > std::chrono::milliseconds(12);
         beam_last = f;
         beam_seen = now;
-        if (!conceded && f >= 0) {
+        if (new_scan) {
+          conceded = false;
+        } else if (!conceded) {
           // the first new line's place down the screen, against where the scan will be when the present is up
           // (~1.2 ms on: the drawing and the flip)
-          const double top = ((H - ph) / 2 + static_cast<double>(acc_lo) * ph / th) / H;
+          // (as a share of the screen's height: the window's place on it counts)
+          POINT org{0, 0};
+          ClientToScreen(hwnd, &org);
+          const double top = (org.y - mon_top + (H - ph) / 2 + static_cast<double>(acc_lo) * ph / th) / mon_h;
           if (top < f + 0.0012 * hz) conceded = true;
         }
-        hold = conceded && !redraw;
+        // never more than about a refresh without a present, whatever the scan seems to say
+        hold = conceded && !redraw && now - last_present < std::chrono::microseconds(static_cast<int64_t>(1.1e6 / hz));
         if (hold) held++;
+      }
+    }
+    // A window, tearing: the compositor takes the window's newest present once a refresh (Wade's Iris Xe: the beam
+    // above made no difference there, so it is composed), at a moment that wobbles by a ms or two. With a present
+    // every few lines, each refresh caught the seam a block or two up or down from the last: blocks that came and
+    // went where the new lines met the old, rolling down the picture. Now one present a refresh, ~3 ms before the
+    // scan reaches the bottom, so the compositor always takes the same moment's picture: one steady seam. Delay as
+    // before (the compositor never took more than one a refresh), give or take that 3 ms.
+    wake_set = false;
+    if (!fullscreen && !vsync && tearing && beam.ok && acc_hi > acc_lo && th > 0 && !redraw) {
+      double f;
+      if (beam.where(f)) {
+        const auto now = clk::now();
+        const double per = 1 / hz;
+        const double to_blank = f < 0 ? 0 : (1 - f) * per * 0.95;  // (the visible part, ~95 % of a refresh)
+        const auto due = now + std::chrono::microseconds(static_cast<int64_t>((to_blank - 0.003) * 1e6));
+        const bool already = last_present > due - std::chrono::milliseconds(4);  // (this refresh's present is up)
+        const bool overdue = now - last_present > std::chrono::microseconds(static_cast<int64_t>(1.1e6 / hz));
+        if ((now < due || already) && !overdue) {
+          hold = true;
+          held++;
+          wake_at = now < due ? due : now + std::chrono::microseconds(static_cast<int64_t>(per * 0.5e6));
+          wake_set = true;
+        }
       }
     }
     if (rtv && !hold && (redraw || acc_hi > acc_lo)) {
@@ -921,6 +973,7 @@ void LowLatWindow::run() {
       }
       presents++;
       have_slot = false;
+      last_present = clk::now();
       if (pend_old > 0) {
         const double age = std::chrono::duration<double>(clk::now().time_since_epoch()).count() - pend_old;
         age_sum += age;
@@ -949,7 +1002,7 @@ void LowLatWindow::run() {
         char how[64];
         std::snprintf(how, sizeof(how), "%s, screen %.2f Hz", vsync ? "no tearing" : "tearing allowed", hz);
         char bm[64] = "";
-        if (fullscreen && !vsync)
+        if (!vsync)
           std::snprintf(bm, sizeof(bm), beam.ok ? ", held for the next scan %llu times" : ", the scan position unknown",
                         static_cast<unsigned long long>(held));
         KP_LOGI("low latency window: %.0f presents/s, %s, %s, pictures %.1f ms old on average (at most %.1f ms)%s",
@@ -959,6 +1012,7 @@ void LowLatWindow::run() {
       age_n = 0;
       held = 0;
       beam.attach(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));  // (moved to another screen)
+      find_mon();
       presents = 0;
       lines0 = _lines;
       t0 = now;

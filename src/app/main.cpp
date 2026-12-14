@@ -2956,7 +2956,9 @@ bool api(const std::string &method, const std::string &full, const std::string &
       }
       if (n >= 1 && n <= kMaxSlots && active(n)) {
         KP_LOGI("low latency: pilot %d (%s)", n, lowlat_title(n).c_str());
+        const bool was_open = g_lowlat.slot() != 0;
         g_lowlat.show(n, lowlat_title(n));
+        if (!was_open) g_lowlat.request_fullscreen();  // opens full screen (F11 / Esc: a window); another pilot keeps it as it is
       } else {
         if (g_lowlat.slot()) KP_LOGI("low latency: off");
         g_lowlat.show(0, "");
