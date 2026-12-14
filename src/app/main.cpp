@@ -1563,6 +1563,7 @@ void refresh_adapters() {
       it = std::none_of(now_list.begin(), now_list.end(), [&](const arx::AdapterInfo &a) { return a.id() == *it; })
                ? tried.erase(it) : std::next(it);
     int asked = 0;
+    std::set<std::string> asked_ids;  // asked to switch, speed known: not back until listed as SuperSpeed
     for (const auto &a : now_list) {
       // speed unknown (Apple silicon): ask anyway; the switch checks the chip's own mode and leaves USB 3 alone
       if ((a.superspeed && a.speed_known) || tried.count(a.id())) continue;
@@ -1578,7 +1579,10 @@ void refresh_adapters() {
         r = wsdr::request_usb3(wsdr::kPid8812bu, a.bus, a.port, &detail, true);
         log += a.id() + ": usb3 switch (forced) " + wsdr::usb3_switch_name(r) + (detail.empty() ? "" : " - " + detail) + "\n";
       }
-      if (r == wsdr::Usb3Switch::Requested) asked++;
+      if (r == wsdr::Usb3Switch::Requested) {
+        asked++;
+        if (a.speed_known) asked_ids.insert(a.id());
+      }
     }
     std::vector<arx::AdapterInfo> list;
     if (asked > 0) {
@@ -1591,7 +1595,15 @@ void refresh_adapters() {
       for (int i = 0; i < 24; i++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
         list = arx::list_adapters();
-        if (list.size() < before) back_at = -1;
+        // An adapter that has not dropped off the bus yet is still listed (same port, USB 2): the count alone said
+        // "back" at once, and the switch then took it off the bus in the middle of its bring-up (a T3U Plus,
+        // Play RX 0.9.5.2: LIBUSB_ERROR_IO / NO_DEVICE 2 s into the open, every retry "adapter not found").
+        // So each adapter asked to switch must be listed at SuperSpeed; a port that never switches times out below
+        // (~12 s, once per port: `tried`) and is opened at USB 2 as before.
+        bool still_usb2 = false;
+        for (const auto &a : list)
+          if (asked_ids.count(a.id()) && !a.superspeed) still_usb2 = true;
+        if (list.size() < before || still_usb2) back_at = -1;
         else if (back_at < 0) back_at = i;
         if (i >= 3 && back_at >= 0 && i - back_at >= 2) break;
       }
