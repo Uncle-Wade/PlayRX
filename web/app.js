@@ -505,7 +505,7 @@ views.pilots = el => {
             ${fld('Adapter', `<select class="select" data-k="adapter">${adapterOpts(p)}</select>`, 'Which adapter this slot uses. Auto: whichever is free. Name adapters on Adapters &amp; scan.')}
             ${fld('Diversity', '<span class="sl-val" data-k="abinfo"></span>', 'Settings → Diversity: both antennas combined, or the cleaner one')}
             ${fld('Picture', `<select class="select" data-k="shape"><option value="0" ${p.shape ? '' : 'selected'}>Auto</option><option value="1" ${p.shape === 1 ? 'selected' : ''}>4:3</option><option value="2" ${p.shape === 2 ? 'selected' : ''}>16:9</option></select>`, 'The camera&#39;s picture shape (analog). 16:9: a 16:9 camera squeezes its picture into the 4:3 frame; it is shown 16:9 with black bars above and below, in the same box. Auto: 16:9 when the camera sends the widescreen signal (PAL WSS / NTSC ID-1). Many FPV cameras don&#39;t: then pick 16:9.')}
-            ${rx ? fld('Gain', `<div class="row tight" style="flex-wrap:nowrap"><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? 30 : p.gain_db}" style="width:64px"><span class="faint">dB</span><button class="btn btn-sm btn-ghost" data-act="autogain" title="Set from the strongest signal of the last 20 s">Auto</button></div>`) : ''}
+            ${rx ? fld('Gain', `<div class="row tight" style="flex-wrap:nowrap"><label class="row tight" style="gap:4px"><input type="checkbox" data-k="gainauto" ${p.gain_db < 0 ? 'checked' : ''}><span>Auto</span></label><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? (p.gain_now >= 0 ? p.gain_now : 30) : p.gain_db}" ${p.gain_db < 0 ? 'disabled title="Auto: the gain the receiver runs at now"' : ''} style="width:64px"><span class="faint">dB</span>${p.gain_db < 0 ? '' : '<button class="btn btn-sm btn-ghost" data-act="autogain" title="A fixed gain from the strongest signal of the last 20 s">From signal</button>'}</div>`, 'Auto (analog): the gain follows the signal. 30 dB for a weak one (the receiver&#39;s own noise is lowest there), down 15 dB at a time when the signal is too strong for the receiver (after a second at its ceiling, where colour gets noisy), back up at once when it drops (behind a wall). Changed while the stream runs: nothing lost from the picture. Lap timing&#39;s levels stay on 30 dB&#39;s scale. fpvDROID&#39;s rule. HDZero has its own. A number: the gain stays there.') : ''}
           </div></section>
           ${rx ? '' : `<section class="sl-sec"><div class="rc-sec-h">Timing</div><div class="sl-grid one">
             ${fld('Quad', p.pilot_id ? `<div class="sl-qp" data-qp-slot="${p.slot}"></div>` : '<span class="faint sl-val">Guest: no quads</span>', 'The quad this pilot flies: its gate timing (and RotorHazard levels) are kept with it', 'div')}
@@ -525,6 +525,8 @@ views.pilots = el => {
       if (sc.innerHTML !== gh) sc.innerHTML = gh;
       const ai = tr.querySelector('[data-k=abinfo]'), h = abInfo(p);
       if (ai.innerHTML !== h) ai.innerHTML = h;
+      const gi = tr.querySelector('[data-k=gain]');  // Auto: the gain it runs at now
+      if (gi && gi.disabled && p.gain_now >= 0 && gi.value !== String(p.gain_now)) gi.value = String(p.gain_now);
       const ao = tr.querySelector('[data-k=shape] option[value="0"]'), at = p.wide_signal === 1 ? 'Auto · 16:9' : p.wide_signal === 0 ? 'Auto · 4:3' : 'Auto';
       if (ao && ao.textContent !== at) ao.textContent = at;  // what the camera's widescreen signal says
       const cam = tr.querySelector('[data-k=cam]');
@@ -540,6 +542,12 @@ views.pilots = el => {
     if (!tr || !k) return;
     const n = tr.dataset.slot;
     if (k === 'gain') await post(`/api/gate/${n}`, {gain_db: Math.max(0, Math.min(45, Number(e.target.value) || 0))});
+    else if (k === 'gainauto') {  // Auto on, or back to a fixed gain (the one Auto runs at now, else 30)
+      const p = S.state.slots[n - 1];
+      await post(`/api/gate/${n}`, {gain_db: e.target.checked ? -1 : (p && p.gain_now >= 0 ? p.gain_now : 30)});
+      sig = '';
+      setTimeout(pollState, 300);
+    }
     else if (k === 'cam') {
       await setCam(Number(n), e.target.checked);
       e.target.blur();

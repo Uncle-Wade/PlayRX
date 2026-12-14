@@ -162,7 +162,7 @@ set_source_files_properties(src/radio/radio.cpp src/radio/combine.cpp PROPERTIES
 
 # ---------------------------------------------------------------------------------------------------- Windows
 if(WIN32)
-  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp
+  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp src/radio/gain_control.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/platform/win_libusb_env.cpp src/stream/live_out.cpp
                  src/stream/rtmp.cpp src/stream/live_encoder_win.cpp src/stream/dvr_win.cpp src/vcam/vcam_writer.cpp src/lowlat/lowlat_win.cpp src/capture/capture_win.cpp
                  src/capture/net_feed.cpp)
@@ -217,7 +217,7 @@ if(WIN32)
 elseif(APPLE)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
-  set(MAC_COMMON src/app/main.cpp src/platform/perf.cpp src/app/mac_window.mm src/radio/radio.cpp src/radio/radio_hdz.cpp src/radio/combine.cpp
+  set(MAC_COMMON src/app/main.cpp src/platform/perf.cpp src/app/mac_window.mm src/radio/radio.cpp src/radio/radio_hdz.cpp src/radio/combine.cpp src/radio/gain_control.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/stream/live_out.cpp src/stream/rtmp.cpp
                  src/stream/live_encoder_mac.mm src/capture/capture_stub.cpp src/capture/net_feed.cpp)
   set(MAC_INCLUDES src/capture src/stream src/platform src/app src/radio src/feeds src/sim src/timing third_party/webview)
@@ -276,7 +276,7 @@ else()
       message(STATUS "Linux: WebKitGTK not found (webkit2gtk-4.1): headless only")
     endif()
   endif()
-  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp src/feeds/feed_server.cpp
+  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp src/radio/radio_hdz.cpp src/platform/perf.cpp src/radio/combine.cpp src/radio/gain_control.cpp src/feeds/feed_server.cpp
                    src/timing/timing.cpp src/stream/live_out.cpp src/capture/capture_stub.cpp src/capture/net_feed.cpp
                    src/platform/keep_awake_linux.cpp)
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")

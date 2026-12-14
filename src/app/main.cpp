@@ -2192,7 +2192,7 @@ void feed_timing() {
         s->gain_applied = g;
         r.set_gain(g);
         tune_slot(i);  // the gain takes effect on a retune
-        KP_LOGI("pilot %d: gain %s", i, g < 0 ? "AGC" : (std::to_string(static_cast<int>(g)) + " dB").c_str());
+        KP_LOGI("pilot %d: gain %s", i, g < 0 ? "Auto" : (std::to_string(static_cast<int>(g)) + " dB").c_str());
       }
     }
   }
@@ -2611,7 +2611,7 @@ std::string state_json() {
         << ",\"shape\":" << g_shape[i] << ",\"wide\":" << (g_wide[i].load() ? "true" : "false") << ",\"wide_signal\":" << num(jnum(j, "wide", -1), 0)
         << ",\"fps\":" << num(jnum(j, "fps"), 0) << ",\"busy\":" << num(jnum(j, "auto_rate"), 0) << ",\"lock\":" << num(jnum(j, "lock"), 2)
         << ",\"std\":" << q(jstr(j, "std")) << ",\"colour\":" << (jbool(j, "colour") ? "true" : "false")
-        << ",\"gain_db\":" << num(s->gain_applied, 0) << ",\"url\":" << q(g_feeds.url(i))
+        << ",\"gain_db\":" << num(s->gain_applied, 0) << ",\"gain_now\":" << num(jnum(j, "auto_gain", -1), 0) << ",\"url\":" << q(g_feeds.url(i))
         << ",\"ab\":{\"on\":" << (jnum(j, "diversity") > 0 ? "true" : "false") << ",\"best\":" << (jnum(j, "diversity") == 2 ? "true" : "false") << ",\"fallback\":" << num(jnum(j, "fallback"), 0)
         << ",\"lag\":" << num(jnum(j, "lag"), 0) << ",\"lag_measured\":" << (jbool(j, "lag_measured") ? "true" : "false")
         << ",\"active\":" << num(jnum(j, "active"), 0) << ",\"switches\":" << num(jnum(j, "switches"), 0) << ",\"snr_a\":" << num(jnum(j, "snr_a", -99), 1)

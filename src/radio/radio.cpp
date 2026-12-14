@@ -288,9 +288,14 @@ void Radio::tune(double hz, int rate_sel, bool watching, bool hdz) {
   s.depth = watching && rate_sel == 1 && _superspeed ? kWatchDepth40 : 0;  // (wifi-sdr-0008: 0 is wifi-sdr's own)
   {
     std::lock_guard<std::mutex> l(_m);
-    s.agc = _gain_db < 0;
-    if (_gain_db >= 0) s.gain_db = _gain_db;
-    if (hdz) s.agc = false, s.gain_db = _hgain;  // HDZero: its own gain (the chip's AGC steps upset its equalizer)
+    // fixed; or Auto: the app's pick for an analog watch (gain_control.h), the gate's scale for timing, kScan for a
+    // scan. Never the chip's AGC (its frame detector steps the gain about once a line on FM video: black streaks)
+    s.agc = false;
+    s.gain_db = _gain_db >= 0 ? _gain_db
+                : _gain_use == GainUse::Watch ? _ag_db
+                : _gain_use == GainUse::Timing ? GainControl::kTop
+                : GainControl::kScan;
+    if (hdz) s.gain_db = _hgain;  // HDZero: its own gain (radio_hdz.cpp)
   }
   _rx->set(s);
   std::lock_guard<std::mutex> l(_m);
@@ -339,6 +344,7 @@ void Radio::set_watch_rate(int rate_sel) {
 void Radio::set_gain(double db) {
   std::lock_guard<std::mutex> l(_m);
   _gain_db = db;
+  _gc.set_by_hand(db);
 }
 
 void Radio::set_diversity(int mode) { _diversity = mode; }
@@ -453,6 +459,8 @@ void Radio::dsp_loop() {
       _live_kind = Kind::Analog;
       _lv_comp_db = _lv_comp_next = 0;
       _lv_comp_delay = 0;
+      _gain_use = GainUse::Scan;
+      _ag_status = -1;
       {
         std::lock_guard<std::mutex> l(_m);
         if (mode == Mode::Watch) _live_kind = _watch_kind;
@@ -479,9 +487,22 @@ void Radio::dsp_loop() {
         // them only below saturation. 40 MS/s: none, and 60 s with colour decoding: 0 bank-deadline restarts.
         KP_LOGI("radio: watch %.3f MHz", hz / 1e6);
         int rate;
+        bool autog;
         {
           std::lock_guard<std::mutex> l(_m);
           rate = _watch_rate;
+          autog = _gain_db < 0;
+        }
+        // Auto gain: kTop for a new carrier, the rung it had for the same one; the levels for lap timing stay on
+        // kTop's scale (measure)
+        _gc.watch_started(hz);
+        _gain_use = GainUse::Watch;
+        _ag_db = _gc.picked_db();
+        _ag_settle = GainControl::kSettleBanks;
+        if (autog) {
+          _lv_comp_db = _lv_comp_next = static_cast<float>(GainControl::kTop - _ag_db);
+          _ag_status = _ag_db;
+          KP_LOGI("radio: auto gain, %.0f dB to start", _ag_db);
         }
         tune(hz, rate, true);
       } else if (mode == Mode::Scan) {
@@ -498,6 +519,7 @@ void Radio::dsp_loop() {
           _vstats = DecoderStats{};  // no video in this mode: no stale picture numbers in the status
           _fps = 0;
         }
+        _gain_use = GainUse::Timing;
         if (!_time_hz.empty()) {
           const auto [lo, hi] = std::minmax_element(_time_hz.begin(), _time_hz.end());
           const double span = *hi - *lo;
@@ -780,6 +802,7 @@ void Radio::handle_watch(Bank &b) {
   const bool comb = div != kDivOff;
   double pa, pb;
   unpack_ab(b, comb, pa, pb);
+  if (_gain_use == GainUse::Watch && _gc.automatic()) auto_gain(b, comb);
   measure(b, pa, pb);
   if (!_iq.empty()) {  // each antenna's level, for the status line (a fade, or the transmitter gone at once)
     const auto dbfs = [&](double p) { return static_cast<float>(10 * std::log10(std::max(p / _iq.size(), 1e-3) / (2048.0 * 2048.0))); };
@@ -1068,6 +1091,35 @@ void Radio::handle_timing(Bank &b) {
 Radio::Spectrum Radio::spectrum() {
   std::lock_guard<std::mutex> l(_lm);
   return _spectrum;
+}
+
+// Auto gain (gain_control.h): what this bank's paths read (as the chip gave them, before the combiner), and a step
+// written to the chip while the stream runs (wifi-sdr-0003 live gain: the gain alone, no restart) when the pick moves.
+// The banks of the next kSettleBanks are not read (wifi-sdr here stamps no bank with its gain): the stream applies a
+// write about 6 banks on. The levels for lap timing follow the step at the same bank, so the gate keeps one scale.
+void Radio::auto_gain(const Bank &b, bool both) {
+  GainControl::Looked a, lb;
+  GainControl::look(_iq.data(), _iq.size(), a);
+  const bool with_b = both && _iqb.size() == _iq.size();
+  if (with_b) GainControl::look(_iqb.data(), _iqb.size(), lb);
+  _gc.stream_is(b.fs, b.shift_hz);
+  double at = -1;
+  if (_ag_settle > 0) _ag_settle--;
+  else at = _ag_db;
+  if (!_gc.watch(a, with_b ? &lb : nullptr, at, now_ms())) return;
+  const double g = _gc.picked_db();
+  if (g == _ag_db) return;
+  KP_LOGI("radio: auto gain %.0f -> %.0f dB (the stream %.0f counts rms: %s)", _ag_db, g, _gc.size(),
+          _gc.held() ? "held at the top, off-centre at 40 MS/s" : g < _ag_db ? "at the receiver's ceiling" : "room for more");
+  _ag_db = g;
+  _ag_settle = GainControl::kSettleBanks;
+  _lv_comp_next = static_cast<float>(GainControl::kTop - g);
+  _lv_comp_delay = GainControl::kSettleBanks;
+  _ag_status = g;
+  wsdr::RxSettings s = _rx->settings();
+  s.agc = false;
+  s.gain_db = g;  // the gain alone: the running stream follows it (wifi-sdr-0003 live gain), no restart
+  _rx->set(s);
 }
 
 double Radio::gain_db() {
@@ -1526,7 +1578,7 @@ std::string Radio::status_json() {
     << ",\"rx_error\":" << jstr(_reopen_req.load() ? _reopen_why : rs.error) << ",\"last_fault\":" << jstr(rs.last_fault)
     << ",\"mode\":\"" << modes[static_cast<int>(_mode)] << "\",\"freq_hz\":" << _req_hz
     << ",\"watch_hz\":" << _watch_hz << ",\"fs\":" << rs.fs << ",\"banks\":" << _banks.load() << ",\"bytes\":" << _bytes.load()
-    << ",\"dropped\":" << _dropped.load() << ",\"decode_dropped\":" << _ddropped.load()
+    << ",\"dropped\":" << _dropped.load() << ",\"decode_dropped\":" << _ddropped.load() << ",\"auto_gain\":" << _ag_status.load()
     << ",\"restarts\":" << rs.restarts << ",\"rx_banks\":" << rs.banks << ",\"unwedged\":" << rs.unwedged << ",\"stale\":" << rs.stale
     << ",\"mid_drops\":" << rs.mid_drops << ",\"start_drops\":" << rs.start_late_skips
     << ",\"start_retries\":" << rs.start_retries << ",\"gapped\":" << (rs.gapped ? "true" : "false") << ",\"dsp_load\":" << _load << ",\"decode_load\":" << _dload;

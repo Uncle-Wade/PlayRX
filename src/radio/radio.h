@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "combine.h"
+#include "gain_control.h"
 #include "hdz.h"
 #include "spectrum.h"
 #include "video.h"
@@ -73,7 +74,9 @@ public:
   void time_channels(const std::vector<double> &hz);
   // Debug: the rate watch uses (1 = 40 MS/s, the default; 2 = 20 MS/s); takes effect on the next watch().
   void set_watch_rate(int rate_sel);
-  // Debug: gain for the next tune: < 0 = the chip's AGC, else fixed gain in dB (CCA off, IGI pinned).
+  // Gain for the next tune: fixed in dB (CCA off, IGI pinned), or < 0: Auto, the app's pick (gain_control.h,
+  // fpvDROID #95; a scan at GainControl::kScan, timing at kTop). The chip's own AGC is never used: its frame
+  // detector steps the gain about once a line on FM video.
   void set_gain(double db);
   // AnalogRX: watch with the hardware centre ~4 MHz (20 MS/s) / ~6 MHz (40 MS/s) to one side of the pilot, so the
   // video never sits on the chip's DC point: its DC filter eats whatever brightness lands there and rings when
@@ -136,7 +139,9 @@ public:
     uint64_t seq = 0;       // bumps on every new spectrum (~10 per second)
   };
   Spectrum spectrum();
-  double gain_db();  // < 0: the chip's AGC
+  double gain_db();  // < 0: Auto
+  // Auto's pick for the analog watch on now (dB; < 0: none, or the gain is fixed). Any thread.
+  double auto_gain_db() const { return _ag_status.load(std::memory_order_relaxed); }
 
 private:
   std::string _tag = "radio";
@@ -330,6 +335,14 @@ private:
   void hdz_frontend_loop();
   void hdz_equalize_loop();
   void hdz_gain(const Bank &b);
+  // Play RX: Auto gain for an analog watch (gain_control.h), from the bank's paths before the combiner (DSP thread)
+  void auto_gain(const Bank &b, bool both);
+  GainControl _gc;
+  enum class GainUse { Scan, Watch, Timing };
+  GainUse _gain_use = GainUse::Scan;  // what the next tune is for (DSP thread)
+  double _ag_db = GainControl::kTop;  // the gain Auto last wrote
+  int _ag_settle = 0;                 // banks until the stream has it
+  std::atomic<double> _ag_status{-1};
   void status_hdz(std::ostream &o);
   bool _hdz_started = false;  // DSP thread / close()
   std::unique_ptr<hdz::Resampler> _hrs;

@@ -28,19 +28,21 @@ double Timing::suggest_gain(int slot) {
   if (slot < 1 || slot > kMaxSlots) return 30;
   Slot &s = _s[slot];
   std::lock_guard<std::mutex> l(s.m);
-  if (s.cfg.gain_db < 0 || s.hist.empty()) return s.cfg.gain_db < 0 ? 30 : s.cfg.gain_db;
+  // (Auto gain: the levels are on 30 dB's scale, Radio::measure; the suggestion is a fixed gain from there)
+  const double base = s.cfg.gain_db < 0 ? 30 : s.cfg.gain_db;
+  if (s.hist.empty()) return base;
   // strongest of both inputs over the last ~20 s (99th percentile: one spike should not decide it)
   std::vector<float> v;
   v.reserve(s.hist.size() * 2);
   const double from = s.hist.back().t - 20;
   for (const auto &p : s.hist)
     if (p.t >= from) v.push_back(std::max(p.a, p.b));
-  if (v.empty()) return s.cfg.gain_db;
+  if (v.empty()) return base;
   const size_t k = v.size() * 99 / 100;
   std::nth_element(v.begin(), v.begin() + k, v.end());
   // nothing much there (quad off or far away): its "strongest" is the noise floor, don't chase that
-  if (v[k] < -35) return s.cfg.gain_db;
-  const double g = s.cfg.gain_db + (-8.0 - v[k]);
+  if (v[k] < -35) return base;
+  const double g = base + (-8.0 - v[k]);
   return std::clamp(std::round(g), 0.0, 45.0);
 }
 
