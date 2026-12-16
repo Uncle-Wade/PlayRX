@@ -289,7 +289,7 @@ struct Settings {
   bool repair = false;      // sparkle repair: FM clicks patched over, badly hit lines kept from the last field
   bool noise_filter = true; // the channel filter that comes in ahead of the demod while the sync is noisy (kepyur)
   bool offset_tune = true;  // tune each receiver ~4 MHz beside its pilot (off the chip's DC point: no edge stripes)
-  bool filter20 = true;     // at 20 MS/s the adapter's 20 MHz receive filter (wifi-sdr-0005): nothing folds in
+  bool filter20 = true;     // at 20 MS/s the adapter's 20 MHz receive filter (wifi-sdr's dfir_for): nothing folds in
   bool smooth_lines = true; // each field's lines in place, the lines between interpolated (no stair-steps, no bobbing)
   bool steady_lines = true; // line timing as a gear-shifted second-order loop, edges between samples (kp::set_steady_lines)
                             // (no switch for now: always on, see kSteadyLinesSwitch)

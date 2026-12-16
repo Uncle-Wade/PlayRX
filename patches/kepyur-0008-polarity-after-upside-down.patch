@@ -1,0 +1,51 @@
+diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
+index 5b8186d81b5a82bfbde43d28d62b5957fddaf668..7ec1712f0cea72261ffb8301de2e5d268c217d51 100644
+--- a/native/dsp/video.cpp
++++ b/native/dsp/video.cpp
+@@ -116,6 +116,7 @@ public:
+     s.wide = wide_state.load(std::memory_order_relaxed);
+     s.vgaps = vgaps;
+     s.gaps_filled = gaps_filled;
++    s.upside_down = upside_down_n;
+     s.line_gear = loop_gear;
+     s.line_jitter_ns = static_cast<float>(std::sqrt(loop_var) / fs * 1e9);
+     if (!acquiring && line_start >= 0) {
+@@ -519,8 +520,11 @@ private:
+     KP_LOGI("video: lost lock (upside down: the signal scores %.2f the other way up, %.2f the way it was acquired), "
+             "re-acquiring",
+             s.other, s.own);
++    upside_down_n++;
+     restart_acquisition();
++    last_sign = levels.sign > 0 ? -1 : 1;  // (Play RX: the acquisition's preference is the other way up now)
+   }
++  uint64_t upside_down_n = 0;
+ 
+   // The lock is lost: the signal is acquired again.
+   void restart_acquisition() {
+diff --git a/native/dsp/video.h b/native/dsp/video.h
+index 7b125896eb5f40f39bdc5bb46ab47d4a5b8c2aa2..26b3b4d8fe5a3604b9a96029a571b691475e27f9 100644
+--- a/native/dsp/video.h
++++ b/native/dsp/video.h
+@@ -91,6 +91,7 @@ struct DecoderStats {
+   int wide = -1;                          // the camera's widescreen signal (PAL WSS / NTSC ID-1): -1 none, 0 4:3, 1 16:9
+   uint64_t vgaps = 0;                     // times FrontEnd::gap() dropped a half-drawn field
+   uint64_t gaps_filled = 0;               // ... and the gaps of a known length bridged instead (FrontEnd::gap(lost))
++  uint64_t upside_down = 0;               // re-acquisitions of a signal acquired upside down (UpsideDown)
+   int line_gear = 0;                      // steady lines (set_steady_lines): the line loop's gear, 0 wide .. 2 narrow
+   float line_jitter_ns = 0;               // ... and the hsyncs' scatter about it (rms, ns)
+ };
+diff --git a/native/tools/kp_replay.cpp b/native/tools/kp_replay.cpp
+index bbafb1d2be9860c58f0012ba9d2cce23e48d781d..bef032af9805454a8d2038151968dae8feae7199 100644
+--- a/native/tools/kp_replay.cpp
++++ b/native/tools/kp_replay.cpp
+@@ -308,8 +308,8 @@ int main(int argc, char **argv) {
+                (unsigned long long)s.level_jumps, (unsigned long long)s.fields_coasted, (unsigned long long)s.starts_put_right,
+                (unsigned long long)s.holds, (unsigned long long)s.filter_changes,
+                s.lines ? 100.0 * s.lines_locked / s.lines : 0.0);
+-  std::fprintf(stderr, "gaps: %llu bridged, %llu dropped a field\n", (unsigned long long)s.gaps_filled,
+-               (unsigned long long)s.vgaps);
++  std::fprintf(stderr, "gaps: %llu bridged, %llu dropped a field; upside down %llu\n", (unsigned long long)s.gaps_filled,
++               (unsigned long long)s.vgaps, (unsigned long long)s.upside_down);
+   if (both && select) std::fprintf(stderr, "select: %lu switches (%.0f a second)\n", combiner.switches(), combiner.switches() / (done / fs));
+   std::fprintf(stderr, "cpu per second of IQ: combine %.0f ms, demod %.0f ms, decode %.0f ms\n",
+                t_combine / (done / fs) * 1e3, t_demod / (done / fs) * 1e3, t_decode / (done / fs) * 1e3);

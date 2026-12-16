@@ -1,8 +1,8 @@
 diff --git a/native/dsp/channel_filter.cpp b/native/dsp/channel_filter.cpp
-index 1cf5620..fb4a0ca 100644
+index e668eade16ab9e8149ea691fbece353f737dec5c..2e79a4e9b5332df0782ef886ebb99d03a547d4b0 100644
 --- a/native/dsp/channel_filter.cpp
 +++ b/native/dsp/channel_filter.cpp
-@@ -47,7 +47,7 @@ void ChannelFilter::steer(const Sync &s, double seconds) {
+@@ -52,7 +52,7 @@ void ChannelFilter::steer(const Sync &s, double seconds) {
    // was clean (NoisyLatch; noisy: the filter is in).
    const bool noisy = _noise.update(s.snr, static_cast<float>(std::min(1.0, seconds / kJudgeS)),
                                     static_cast<float>(std::min(1.0, seconds / kLeaveS)));
@@ -12,10 +12,10 @@ index 1cf5620..fb4a0ca 100644
        want.width = 0;
        _want.store(want, std::memory_order_relaxed);
 diff --git a/native/dsp/channel_filter.h b/native/dsp/channel_filter.h
-index 682c220..c5d6d25 100644
+index 377cb88512886aa4ad3022d6d55123bfa8414dc8..31d05ad87342d869b16d701bbbb7cf3b029fa955 100644
 --- a/native/dsp/channel_filter.h
 +++ b/native/dsp/channel_filter.h
-@@ -74,6 +74,8 @@ public:
+@@ -112,6 +112,8 @@ public:
    // on another thread may still have samples from before it in hand: as many as wait between the two.)
    Shape in_use() const { return _used.load(std::memory_order_relaxed); }
    uint64_t changes() const { return _changes.load(std::memory_order_relaxed); }  // times it came in, went out or was retuned
@@ -24,7 +24,7 @@ index 682c220..c5d6d25 100644
  
  private:
    static constexpr float kOn = 24, kOff = 36, kDepths = 6, kMinMhz = 7, kMaxMhz = 13;
-@@ -87,6 +89,7 @@ private:
+@@ -137,6 +139,7 @@ private:
  
    double _fs;
    bool _always_in;
@@ -33,7 +33,7 @@ index 682c220..c5d6d25 100644
    std::atomic<Shape> _want{}, _used{};
    std::atomic<uint64_t> _changes{0};
 diff --git a/native/dsp/demod.cpp b/native/dsp/demod.cpp
-index a60e9ab..93782ac 100644
+index 72796466ef0d749ace174e35480f7af0baf4edca..2b2efa6f5c67c9d2fe13af4509ded917bf3e7730 100644
 --- a/native/dsp/demod.cpp
 +++ b/native/dsp/demod.cpp
 @@ -46,8 +46,16 @@ inline float atan2_bf(float y, float x) {
@@ -54,7 +54,7 @@ index a60e9ab..93782ac 100644
    // the channel filter as decode() last wanted it: its middle goes to 0 (the mixer), and comes back onto the
    // discriminator's output below
    if (_chan && _chan->retune()) tune(_shift + _chan->centre() * 1e6);
-@@ -146,10 +154,48 @@ void FrontEnd::demod(const cf *xs, size_t n, std::vector<float> &out) {
+@@ -147,10 +155,48 @@ void FrontEnd::demod(const cf *xs, size_t n, std::vector<float> &out) {
        _prev = cf(yr[ny - 1], yi[ny - 1]);
        if (centre != 0)
          for (int j = 0; j < ny; j++) d[j] += centre;
@@ -104,7 +104,7 @@ index a60e9ab..93782ac 100644
  
  }  // namespace kp
 diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
-index ad76016..46cf7f2 100644
+index 193e9de7c90bf0fca22b27f9888257f76ae101f0..64d267031c18d730b81574e539fed4ed33211daf 100644
 --- a/native/dsp/video.cpp
 +++ b/native/dsp/video.cpp
 @@ -5,9 +5,17 @@
@@ -156,8 +156,8 @@ index ad76016..46cf7f2 100644
  // which is its own; for the rest it runs the modules: acquisition (acquire.h); the levels the pulses are found by
 @@ -46,9 +76,11 @@ public:
          comb(picture.load(std::memory_order_relaxed).comb), burst(o.hold), filt(fs, o.colour),
-         hold(fs, o.coast ? o.coast_s : 0) {
-     acq.resize(static_cast<size_t>(fs * 0.06));  // 60 ms
+         flip(fs), hold(fs, o.coast ? o.coast_s : 0) {
+     acq.resize(static_cast<size_t>(fs * kAcqS));
 +    bad_ring.assign(SampleRings::kSize, 0);
      set_std(o.std_force == 2 ? kPal : kNtsc);
      refresh_switches();
@@ -198,7 +198,7 @@ index ad76016..46cf7f2 100644
      blk_end = n + cnt;
      blk_t = t_end;
      float mb[kPiece], lp[kPiece + 2];  // the sync path after its median and before it, the last two in front
-@@ -185,6 +233,55 @@ private:
+@@ -191,6 +239,55 @@ private:
    int part_y = 0;             // the frame's lines [0, part_y) are in and out already
    std::vector<double> row_t;  // when the samples each of the field's rows was drawn from were taken (LineTimes)
    uint64_t frames_out = 0, fields_seen = 0;
@@ -254,7 +254,7 @@ index ad76016..46cf7f2 100644
    // fpvDROID: re-phase instead of re-acquire. After a jump in the signal (stream restart, a dropped bank)
    // the hsyncs keep coming, one line apart, but outside the PLL's window. A run of them on a steady grid
    // while the PLL freewheels moves the line grid onto them within a few lines.
-@@ -339,6 +436,7 @@ private:
+@@ -345,6 +442,7 @@ private:
      fieldB = fieldA;
      frame.assign(static_cast<size_t>(o.width) * s.window.frame_lines() * 4, 0);
      row_t.assign(s.window.lines, 0);
@@ -262,7 +262,7 @@ index ad76016..46cf7f2 100644
      part_y = 0;
      filt.set_std(s);
      sep.set_std(s);
-@@ -350,7 +448,10 @@ private:
+@@ -356,7 +454,10 @@ private:
  
    // The picture switches as they now stand, for the line that begins. (But the comb filter: the rings hold another
    // kind of sample with it, and are filled ahead of the lines.)
@@ -274,7 +274,7 @@ index ad76016..46cf7f2 100644
  
    void count_line(bool locked) {
      lines++;
-@@ -479,6 +580,12 @@ private:
+@@ -505,6 +606,12 @@ private:
      l.field = cur_field;
      l.own = own;
      const bool picture = in_picture(l.k);
@@ -287,7 +287,7 @@ index ad76016..46cf7f2 100644
      if (picture && locked && !own && !hold.holding()) levels.measure(R, ls);
      if (comb) comb_line(l, picture, locked);
      else if (picture) notch_line(l, locked);
-@@ -488,6 +595,7 @@ private:
+@@ -514,6 +621,7 @@ private:
    void notch_line(LineInfo &l, bool locked) {
      l.colour = colour(filt.burst(R, l.ls), locked);
      const LevelPair lv = drawn_against(l);
@@ -295,7 +295,7 @@ index ad76016..46cf7f2 100644
      drawer.draw(field_row(l.k), R, l, DrawParams{levels.sign, lv.tip, lv.blank, filt.cdel()});
      row_drawn(l.k);
    }
-@@ -501,7 +609,9 @@ private:
+@@ -527,7 +635,9 @@ private:
      if (picture) sep.refer(colour(sep.take(R, l.ls, at, levels.sign, drawn_against(l)), locked));
      else sep.pass(at);
      const int64_t above = l.k - sep.lag();
@@ -306,7 +306,7 @@ index ad76016..46cf7f2 100644
    }
  
    // What the burst lock makes of a line's burst (b; none: it was not there to measure): whether the line is in
-@@ -531,6 +641,15 @@ private:
+@@ -557,6 +667,15 @@ private:
    void row_drawn(int64_t k) {
      // the newest sample it was drawn from is the newest taken: that far before the end of the block in hand
      row_t[k] = blk_t > 0 ? blk_t - static_cast<double>(blk_end - n) / fs : 0;
@@ -322,7 +322,7 @@ index ad76016..46cf7f2 100644
      if (!field_strips) return;
      const int y1 = static_cast<int>(pic.smooth_lines && cur_field == 1 ? 2 * k + 1 : 2 * k + 2);
      if (y1 - part_y >= 2 * kStripRows) put_part(y1);
-@@ -543,9 +662,25 @@ private:
+@@ -569,9 +688,25 @@ private:
      y1 = std::min(y1, std_->window.frame_lines());
      if (y1 <= part_y) return;
      const bool upper = cur_field == 1;
@@ -349,7 +349,7 @@ index ad76016..46cf7f2 100644
      const int y0 = part_y;
      part_y = y1;
      emit_frame(y0, y1, times_of(y0, y1));
-@@ -565,6 +700,9 @@ private:
+@@ -591,6 +726,9 @@ private:
      field_strips = o.fields && pic.strips;
      part_y = 0;
      std::fill(row_t.begin(), row_t.end(), 0);
@@ -359,7 +359,7 @@ index ad76016..46cf7f2 100644
    }
  
    // The field being drawn has ended (DecoderOpts::fields): what is not out yet of its frame goes out. All of it, or
-@@ -689,6 +827,10 @@ private:
+@@ -715,6 +853,10 @@ private:
      // smooth lines: A is the lower field, B the upper one (B's line k is drawn above A's line k)
      if (cur_field == 0) haveA = true;
      if (cur_field == 1) haveB = true;
@@ -370,7 +370,7 @@ index ad76016..46cf7f2 100644
      if (o.fields && cur_field >= 0) field_done();
      if (!o.fields && haveA && haveB) {
        emit(fieldA, fieldB);
-@@ -697,10 +839,371 @@ private:
+@@ -723,10 +865,371 @@ private:
      cur_field = s.kind;
      field_line0 = s.line;
      fields_seen++;
@@ -742,7 +742,7 @@ index ad76016..46cf7f2 100644
    // Is a pulse that begins at edge the third or later of a run of strays a line apart?
    bool in_a_run(double edge) const {
      return stray_run >= 2 && last_stray >= 0 && std::fabs(edge - last_stray - T) < 0.03 * T;
-@@ -780,8 +1283,20 @@ private:
+@@ -806,8 +1309,20 @@ private:
  };
  
  // ---- front end: its two halves made, and decode()'s (demod()'s is in demod.cpp) --------------------------
@@ -764,7 +764,7 @@ index ad76016..46cf7f2 100644
    for (int i = 0; i < kHb; i++) {
      const int k = i - kHb / 2;
      const double w = 0.5 - 0.5 * std::cos(2 * M_PI * (i + 0.5) / kHb);
-@@ -810,17 +1325,63 @@ DecoderStats FrontEnd::stats() const {
+@@ -837,17 +1352,63 @@ DecoderStats FrontEnd::stats() const {
    return s;
  }
  
@@ -834,7 +834,7 @@ index ad76016..46cf7f2 100644
  
  }  // namespace kp
 diff --git a/native/dsp/video.h b/native/dsp/video.h
-index 803ea9e..2e7b0f3 100644
+index 2498585d3bfe603dbcc8298664f4b07b6f33d5a3..a77600e1de2a6fdae627ce79ee09367fe1395ef2 100644
 --- a/native/dsp/video.h
 +++ b/native/dsp/video.h
 @@ -43,6 +43,18 @@ struct Frame {
@@ -856,9 +856,9 @@ index 803ea9e..2e7b0f3 100644
  
  struct DecoderStats {
    bool acquiring = true;
-@@ -71,6 +83,12 @@ struct DecoderStats {
-   float sync_snr = 0, depth_ref = 0;
+@@ -72,6 +84,12 @@ struct DecoderStats {
    float filter_mhz = 0;                   // the front end's channel filter: how wide (0: out) ...
+   float filter_centre = 0;                // ... its middle as the samples now coming went through it (MHz) ...
    uint64_t filter_changes = 0;            // ... and how often it has come in, gone out or been retuned
 +  // Play RX:
 +  uint64_t clicks_repaired = 0, lines_kept = 0;  // sparkle repair (set_repair): FM clicks patched, broken lines mended
@@ -869,7 +869,7 @@ index 803ea9e..2e7b0f3 100644
  };
  
  struct DecoderOpts {
-@@ -103,6 +121,9 @@ struct DecoderOpts {
+@@ -104,6 +122,9 @@ struct DecoderOpts {
    // For the bench (kp_replay --filter-in): the channel filter in whatever the sync's noise, to see what it does to
    // a clean picture.
    bool channel_filter_in = false;
@@ -879,7 +879,7 @@ index 803ea9e..2e7b0f3 100644
  };
  
  // The picture switches: one value, given to a FrontEnd when it is made and changed with set_picture(). A new set
-@@ -131,6 +152,22 @@ struct PictureOpts {
+@@ -132,6 +153,22 @@ struct PictureOpts {
    // pictures would have to wait for Frame::finished()).
    // From the Play RX fork's line sink (github.com/scerstt/PlayRX).
    bool strips : 1 = false;
@@ -902,7 +902,7 @@ index 803ea9e..2e7b0f3 100644
  };
  
  // Low latency: how many field lines a strip (PictureOpts::strips) holds: ~2 ms of picture, 8 strips a field NTSC,
-@@ -140,6 +177,29 @@ constexpr int kStripRows = 32;
+@@ -141,6 +178,29 @@ constexpr int kStripRows = 32;
  class Decoder;
  class ChannelFilter;
  
@@ -965,5 +965,5 @@ index 803ea9e..2e7b0f3 100644
 +  std::vector<uint8_t> _rbad;
 +  float _last_good = 0;       // the last sample not marked
    std::atomic<PictureOpts> _picture;  // set_picture(): read by the decoder at each line
-   void tune(double hz);
-   Decoder *_dec;
+   // The carrier's offset from the stream centre (Hz), to bring to 0: the constructor's, for the front end's life (the
+   // channel filter knows by it where the adapter's DC lies).

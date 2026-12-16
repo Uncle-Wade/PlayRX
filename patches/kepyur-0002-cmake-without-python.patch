@@ -1,8 +1,8 @@
 diff --git a/native/CMakeLists.txt b/native/CMakeLists.txt
-index 2208424..9c450c1 100644
+index 24008b3a65e8e1a40c55b66074cf9a7512385361..044446a4afb2354f8adf9cc209983d00205ac072 100644
 --- a/native/CMakeLists.txt
 +++ b/native/CMakeLists.txt
-@@ -60,7 +60,8 @@ target_compile_options(hdz_replay PRIVATE -O2 -Wall -Wextra)
+@@ -61,7 +61,8 @@ target_compile_options(hdz_replay PRIVATE -O2 -Wall -Wextra)
  # ---- desktop tools and tests: ctest -L kp (wifi-sdr / devourer register their own, which are not built here) ----
  if(NOT ANDROID)
    find_package(Threads REQUIRED)

@@ -22,6 +22,7 @@ Everything that builds, installs, updates and tests Play RX, from a clone of thi
 | `build-mac.sh` | macOS | Homebrew packages, build, `dist/PlayRX-<version>-mac.dmg`; `--install`, `--sim` |
 | `prepare-source.sh` | all | kepyur at the commit this repository records with `patches/`, and the radio libraries (wifi-sdr, devourer, libusb) with Play RX's patches; every build script runs it first, safe to run again |
 | `make-source.sh` | all | A release's source package, `dist/playrx-source-<version>.tar.gz` (builds without git) |
+| `build-fw.sh` | Linux, MSYS2 | The adapter's on-chip programs, `fw/prebuilt-fw`, from wifi-sdr's source (after moving wifi-sdr; needs mipsel binutils) |
 
 ## test/
 

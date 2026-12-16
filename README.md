@@ -170,8 +170,8 @@ git (`.gitignore`): `build/` (the build, its downloads and logs), `run/` (Window
    pacman -S --needed git
    cd /c/Users/$USER/Documents && git clone https://github.com/Uncle-Wade/PlayRX.git
    ```
-3. Double-click **`scripts\Build-PlayRX.bat`**: MSYS2 is updated, then the toolchain, the source (kepyur with the
-   patches in `patches/`, and the radio libraries from Play RX 0.9.3.43's source package, about 40 MB, once), libusb
+3. Double-click **`scripts\Build-PlayRX.bat`**: MSYS2 is updated, then the toolchain, the source (kepyur and the radio
+   libraries at their recorded commits, with `patches/`), libusb
    with WinUSB RAW_IO, the build, Play RX's tests, and **`run\PlayRX.exe`** with everything it needs beside it
    (`PlayRX_sim.exe`, `gen_testsignal.exe`, the web UI, the DLLs). Start Play RX from there. 10-20 minutes the first
    time.
@@ -250,12 +250,12 @@ one on every build):
     before); otherwise as the 20 MHz receive filter setting says.
   - `--sim-two-antennas` (a command-line option): path B a second video antenna with its own fading, for diversity;
     `--sim-snr DB` the signal-to-noise ratio.
-- **Contributing a fix to the radio libraries** (wifi-sdr, devourer, libusb): they come from the last release's
-  source package with Play RX's patches in place; a patch newer than that package goes in `patches/` and is put on
-  by `scripts/prepare-source.sh` (see `wifi-sdr-0004` there: each such patch goes on once, and is written down in
-  `wifi-sdr/.playrx-patches`). Add a case to `tests/stream_bench` when it changes the stream.
+- **Contributing a fix to the radio libraries** (wifi-sdr, devourer, libusb): they are upstream's at
+  the commits kepyur records, with the patches in `patches/` put on by `scripts/prepare-source.sh`
+  ([patches/README.md](patches/README.md)). Add a case to `tests/stream_bench` when it changes the stream.
 - **The adapter's on-chip programs** (small MIPS programs that run on the adapter's own CPU) come prebuilt in
-  `fw/prebuilt-fw`. To assemble them from wifi-sdr's source instead: `scripts/setup-msys2.sh --mipsel`, then
+  `fw/prebuilt-fw`; a build stops if they are not of wifi-sdr's source as it is, and `scripts/build-fw.sh` makes them
+  again. To assemble them in the build instead: `scripts/setup-msys2.sh --mipsel`, then
   `cmake -S . -B build -G Ninja -DARX_ASSEMBLE_FW=ON -DMIPS_AS=/opt/mipsel/bin/mipsel-linux-gnu-as -DMIPS_LD=/opt/mipsel/bin/mipsel-linux-gnu-ld -DMIPS_OBJCOPY=/opt/mipsel/bin/mipsel-linux-gnu-objcopy`.
 - **A release:** bump `VERSION`; `scripts\Build-Installer.bat` (Windows), `scripts/build-mac.sh` (macOS) and
   `scripts/make-source.sh` (the source package) put their files in `dist/`.

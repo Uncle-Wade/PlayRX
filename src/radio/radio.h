@@ -79,7 +79,7 @@ public:
   // video never sits on the chip's DC point: its DC filter eats whatever brightness lands there and rings when
   // the picture moves off it (stripes at the left edge, ghost outlines). Returns true when it changed (retune).
   bool set_offset_tuning(bool on);
-  // Settings > Receivers > 20 MHz receive filter (wifi-sdr-0005/0007): at 20 MS/s the adapter's BW20 filter, so
+  // Settings > Receivers > 20 MHz receive filter (wifi-sdr-0001): at 20 MS/s the adapter's BW20 filter, so
   // nothing 10-20 MHz from the centre folds into the stream. A change restarts the stream.
   void set_filter20(bool on);
   // AnalogRX: two-antenna video (combine.h): kDivOff = A only, kDivCombine = paths A and B combined before

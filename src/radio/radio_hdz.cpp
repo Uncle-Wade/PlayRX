@@ -32,6 +32,7 @@ namespace {
 constexpr int kAvgCycles = 8;        // scattered-pilot cycles the front end's channel estimate averages
 constexpr int kGainBanks = 488;      // the gain controller's stretch: 100 ms at 40 MS/s
 constexpr double kGainStart = 12;    // dB a watch starts at (upstream)
+constexpr double kGainTop = 36;      // ... and the most it goes to: past it the noise rises with the signal (fpvDROID #100)
 constexpr double kTarget = 150, kLow = 85, kHigh = 260;  // rms of the samples, 12-bit ADC units (upstream rules.h)
 constexpr double kUp = 6, kDown = 18;                    // dB per change at most
 
@@ -115,6 +116,7 @@ void Radio::begin_watch_hdz() {
   _hg_skip = false;
   _hgain_max = _rx ? _rx->caps().gain_max : 45;
   if (_hgain_max <= 0) _hgain_max = 45;
+  _hgain_max = std::min(_hgain_max, kGainTop);
   std::lock_guard<std::mutex> l(_m);
   _hgain_ref = _gain_db >= 0 ? _gain_db : 30;  // the gate's scale (AGC: as the default 30 dB)
   _hgain = std::min(kGainStart, _hgain_max);
@@ -156,7 +158,7 @@ void Radio::hdz_gain(const Bank &b) {
   _lv_comp_delay = 8;  // the stream applies it ~6 banks on
   wsdr::RxSettings s = _rx->settings();
   s.agc = false;
-  s.gain_db = g;  // the gain alone: the running stream follows it (wifi-sdr-0003 live gain), no restart
+  s.gain_db = g;  // the gain alone: the running stream follows it (wifi-sdr's live gain), no restart
   _rx->set(s);
   std::lock_guard<std::mutex> l(_m);
   _hgain_status = g;
@@ -194,7 +196,7 @@ void Radio::handle_watch_hdz(Bank &b) {
     }
   }
   const size_t pairs = _hiq.size() / 2;
-  y.resize(pairs * hdz::Resampler::UP / hdz::Resampler::DOWN + 2);
+  y.resize(_hrs->capacity(pairs));
   y.resize(_hrs->process(_hiq.data(), pairs, y.data()));
   {
     std::lock_guard<std::mutex> l(_hfqm);
@@ -236,6 +238,7 @@ void Radio::hdz_frontend_loop() {
       const auto ta = std::chrono::steady_clock::now();
       if (!fe || blk.watch != watch) {
         fe = std::make_shared<hdz::FrontEnd>(blk.shift, kAvgCycles, 1);
+        fe->set_doubt(true);  // the cells' doubts, for hiding blocks received badly (hdz_equalize_loop)
         watch = blk.watch;
       }
       std::vector<hdz::EqIn> syms;
@@ -281,7 +284,10 @@ void Radio::hdz_frontend_loop() {
 void Radio::hdz_equalize_loop() {
   boost("hdz equalize");
   arx::perf::name_thread(_tag + " hdz decode");
-  std::vector<uint8_t> rgbx(static_cast<size_t>(hdz::W) * hdz::H * 4);
+  std::vector<uint8_t> rgbx;  // the picture, its mode's size (960 x 720; 720 x 536 at 90 fps, 1440 x 1080 at 30)
+  // blocks received badly keep the picture before for a frame or two instead of flashing (hdz/blocks.h Hide)
+  hdz::HideState hidden;
+  const hdz::Mode *mode_now = nullptr;
   std::vector<std::vector<hdz::EqIn>> done;  // batches the equalizer gave back
   uint64_t frames_at = _hframes;
   double busy = 0;
@@ -290,19 +296,27 @@ void Radio::hdz_equalize_loop() {
   const void *link_fe = nullptr;
   double t_in = 0;  // when the samples of the batch in hand arrived
   // a frame's picture stream -> pixels -> the FrameSink (on this thread: ~1.5 ms a frame). Low latency: in strips of
-  // 10 picture rows (80 lines) as they are equalized, each line at once to the LineSink (as two fields of 360 lines,
-  // the way analog's come), the whole frame to the FrameSink with its last strip.
-  const hdz::FrontEnd::FrameFn on_cells = [&](const uint8_t *cells, size_t n, int row0, int row1) {
-    hdz::decode_rows(cells, n, rgbx.data(), row0, row1);
+  // 10 picture rows (80 lines) as they are equalized, each line at once to the LineSink (as two fields of half the
+  // lines, the way analog's come), the whole frame to the FrameSink with its last strip.
+  // (cells: from row0's first; decode_rows is given the rows, the pixels and the Hide from there too)
+  const hdz::FrontEnd::FrameFn on_cells = [&](const uint8_t *cells, size_t n, const hdz::Mode &mode, int row0, int row1) {
+    const size_t stride = static_cast<size_t>(mode.w) * 4;
+    if (&mode != mode_now) {
+      rgbx.assign(stride * mode.h, 0);
+      mode_now = &mode;
+      KP_LOGI("radio: HDZero mode %s, %d x %d", mode.name, mode.w, mode.h);
+    }
+    const hdz::Hide hide = hidden.from(mode, row0);
+    hdz::decode_rows(mode, cells, n, rgbx.data() + stride * 8 * row0, 0, row1 - row0, nullptr, &hide);
     if (_lines && _lowlat.load(std::memory_order_relaxed))
       for (int y = 8 * row0; y < 8 * row1; y++) {
-        Line ln{rgbx.data() + static_cast<size_t>(y) * hdz::W * 4, hdz::W, y / 2, (y & 1) ? 0 : 1, hdz::H / 2, nullptr};
+        Line ln{rgbx.data() + stride * y, mode.w, y / 2, (y & 1) ? 0 : 1, mode.h / 2, nullptr};
         ln.t_s = t_in;
         _lines(ln);
       }
-    if (row1 != hdz::ROWS) return;
+    if (row1 != mode.rows) return;
     _hframes++;
-    if (_frames) _frames(Frame{rgbx.data(), hdz::W, hdz::H, nullptr});
+    if (_frames) _frames(Frame{rgbx.data(), mode.w, mode.h, nullptr});
     std::lock_guard<std::mutex> l(_m);
     _hlast_frame_ms = now_ms();
   };
@@ -357,7 +371,7 @@ void Radio::status_hdz(std::ostream &o) {
     << ",\"clicks_repaired\":0,\"lines_kept\":0,\"colour\":true,\"hdz\":true"
     << ",\"sync\":" << (_hstat.locked ? "true" : "false") << ",\"carrier_hz\":" << _hstat.carrier_hz
     << ",\"clock_ppm\":" << _hstat.clock_ppm << ",\"evm_db\":" << _hstat.evm_db << ",\"frames\":" << _hstat.frames
-    << ",\"dropped\":" << _hstat.dropped << ",\"frame_age_ms\":" << age << "}";
+    << ",\"dropped\":" << _hstat.dropped << ",\"held\":" << _hstat.held << ",\"mode\":\"" << (_hstat.mode ? _hstat.mode->name : "") << "\"" << ",\"frame_age_ms\":" << age << "}";
   o << ",\"antennas\":{\"combine\":false,\"snr_a\":0,\"snr_b\":0,\"snr_c\":0,\"b_share\":0,\"a_fade\":0,\"rescued\":0,"
        "\"coherence\":0}";
   o << ",\"hdz\":{\"fe_load\":" << _hfload << ",\"eq_load\":" << _heload << ",\"fe_dropped\":" << _hfdropped.load()

@@ -123,6 +123,7 @@ void Radio::open(int bus, const std::string &port) {
   s.wide = true;
   s.agc = true;
   KP_LOGI("radio: opening adapter %s", bus < 0 ? "(first found)" : (std::to_string(bus) + "-" + port).c_str());
+  rx->set_reopen_in_place(false);  // faults that will not stop end the receiver: the app opens the adapter again itself
   rx->open(wsdr::kPid8812bu, s, bus, port, -1);
   const auto caps = rx->caps();
   KP_LOGI("radio: %s, USB %s, fastest continuous rate %.1f MS/s", caps.chip.c_str(), caps.superspeed ? "3" : "2",
@@ -239,7 +240,7 @@ void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, doub
 
 // Watching: the hardware centre on the 5 MHz grid whose offset from the pilot is nearest kAim (either side), so
 // the video's swing (about +-2.5 MHz around the carrier) stays clear of the chip's DC point and inside the band.
-// At 20 MS/s the stream is the adapter's 20 MHz filter's (wifi-sdr-0005): a carrier 5 MHz off the centre (a channel
+// At 20 MS/s the stream is the adapter's 20 MHz filter's (wifi-sdr's dfir_for): a carrier 5 MHz off the centre (a channel
 // on the 5 MHz grid: the only other choice is the centre, the DC point) has its brightest colours trimmed slightly
 // (75 % bars in the simulator through fpvDROID's model of the filter: yellow 82 % of its colour, cyan 92 %, the rest
 // 96-100 %), against ~2 dB less noise than the folded stream before it (fpvDROID #60, on air). On an 8812BU's own
@@ -284,8 +285,8 @@ void Radio::tune(double hz, int rate_sel, bool watching, bool hdz) {
   s.rate_sel = rate_sel;
   s.wide = true;
   s.allow_gapped = rate_sel == 0;  // 80 MS/s only gapped (timing only: a wide view of several channels)
-  s.filter20 = _filter20.load();   // (wifi-sdr-0007: the 20 MHz receive filter at 20 MS/s)
-  s.depth = watching && rate_sel == 1 && _superspeed ? kWatchDepth40 : 0;  // (wifi-sdr-0008: 0 is wifi-sdr's own)
+  s.filter20 = _filter20.load();   // (wifi-sdr-0001: the 20 MHz receive filter at 20 MS/s)
+  s.depth = watching && rate_sel == 1 && _superspeed ? kWatchDepth40 : 0;  // (0 is wifi-sdr's own)
   {
     std::lock_guard<std::mutex> l(_m);
     s.agc = _gain_db < 0;
@@ -435,7 +436,7 @@ void Radio::dsp_loop() {
     }
     const bool fresh = epoch != _epoch_seen;
     _epoch_seen = epoch;
-    // Play RX: the adapter's own light on while this feed's picture is locked (wifi-sdr-0018: the 8812BU's LED; the
+    // Play RX: the adapter's own light on while this feed's picture is locked (wifi-sdr-0003: the 8812BU's LED; the
     // stream applies it a few banks later). Scanning, a spare, no picture: off.
     _rx->set_led(mode == Mode::Watch && _video_ok.load(std::memory_order_relaxed));
     if (fresh) {
@@ -549,7 +550,7 @@ void Radio::dsp_loop() {
                 "upside down %llu, level A %.1f B %.1f dBFS (moving A %.1f B %.1f, standing A %.1f B %.1f)%s", _watch_hz / 1e6, _load * 100, _dload * 100,
                 (unsigned long long)_dropped.load(), (unsigned long long)_ddropped.load(),
                 (unsigned long long)(_rx ? _rx->status().restarts : 0),
-                (unsigned long long)(_rx ? _rx->status().stale : 0),  // (banks with samples the ADC never wrote: wifi-sdr-0008)
+                (unsigned long long)(_rx ? _rx->status().stale : 0),  // (banks with samples the ADC never wrote)
                 _vstats.std_name,
                 _vstats.colour ? "colour" : "grey", _vstats.lock_recent, _fps,
                 (unsigned long long)_vstats.acquisitions, (unsigned long long)_vstats.losses,
@@ -1527,8 +1528,8 @@ std::string Radio::status_json() {
     << ",\"mode\":\"" << modes[static_cast<int>(_mode)] << "\",\"freq_hz\":" << _req_hz
     << ",\"watch_hz\":" << _watch_hz << ",\"fs\":" << rs.fs << ",\"banks\":" << _banks.load() << ",\"bytes\":" << _bytes.load()
     << ",\"dropped\":" << _dropped.load() << ",\"decode_dropped\":" << _ddropped.load()
-    << ",\"restarts\":" << rs.restarts << ",\"rx_banks\":" << rs.banks << ",\"unwedged\":" << rs.unwedged << ",\"stale\":" << rs.stale
-    << ",\"mid_drops\":" << rs.mid_drops << ",\"start_drops\":" << rs.start_late_skips
+    << ",\"restarts\":" << rs.restarts << ",\"rx_banks\":" << rs.banks << ",\"unwedged\":" << rs.rxdma_pulses << ",\"stale\":" << rs.stale
+    << ",\"mid_drops\":" << rs.drops << ",\"start_drops\":" << 0
     << ",\"start_retries\":" << rs.start_retries << ",\"gapped\":" << (rs.gapped ? "true" : "false") << ",\"dsp_load\":" << _load << ",\"decode_load\":" << _dload;
   if (_mode == Mode::Scan) o << ",\"scan_step\":" << _step << ",\"scan_steps\":" << _plan.size();
   o << ",\"kind\":\"" << kind_name(_watch_kind) << "\"";

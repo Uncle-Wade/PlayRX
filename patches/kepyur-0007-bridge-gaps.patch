@@ -1,5 +1,5 @@
 diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
-index 0c71556..b6059b6 100644
+index 37f890ee46de823d3555f5424fa4bf34ff1f97c8..5b8186d81b5a82bfbde43d28d62b5957fddaf668 100644
 --- a/native/dsp/video.cpp
 +++ b/native/dsp/video.cpp
 @@ -115,6 +115,7 @@ public:
@@ -10,7 +10,7 @@ index 0c71556..b6059b6 100644
      s.line_gear = loop_gear;
      s.line_jitter_ns = static_cast<float>(std::sqrt(loop_var) / fs * 1e9);
      if (!acquiring && line_start >= 0) {
-@@ -245,6 +246,7 @@ private:
+@@ -251,6 +252,7 @@ private:
    std::vector<uint8_t> bad_ring;
    size_t bad_left = 0;
    std::vector<uint8_t> row_hit;
@@ -18,7 +18,7 @@ index 0c71556..b6059b6 100644
    int64_t bad_from = -1;  // the first of the badly hit rows waiting for a good row below
    uint64_t lines_kept = 0;
   public:
-@@ -268,8 +270,13 @@ private:
+@@ -274,8 +276,13 @@ private:
    // Gap (FrontEnd::gap)
   public:
    std::atomic<bool> gap_pending{false};
@@ -33,7 +33,7 @@ index 0c71556..b6059b6 100644
    // Async frames (FrontEnd::set_async_frames): the frame thread and the picture waiting for it
   public:
    bool async_frames = false;  // (decoding thread)
-@@ -447,6 +454,7 @@ private:
+@@ -453,6 +460,7 @@ private:
      frame.assign(static_cast<size_t>(o.width) * s.window.frame_lines() * 4, 0);
      row_t.assign(s.window.lines, 0);
      row_hit.assign(s.window.lines, 0);
@@ -41,7 +41,7 @@ index 0c71556..b6059b6 100644
      part_y = 0;
      filt.set_std(s);
      sep.set_std(s);
-@@ -609,8 +617,11 @@ private:
+@@ -634,8 +642,11 @@ private:
      if (picture && locked && !own && !hold.holding()) levels.measure(R, ls);
      if (!field_drawn) return;  // Play RX battery saver (PictureOpts::rate): a field not drawn
      if (picture) row_hit[static_cast<size_t>(l.k)] = repair_on() && line_hit(ls);
@@ -55,7 +55,7 @@ index 0c71556..b6059b6 100644
    }
  
    // ... through the notch chain: its burst out of the colour ring, and the line into its row (line_draw.h).
-@@ -631,7 +642,7 @@ private:
+@@ -656,7 +667,7 @@ private:
      if (picture) sep.refer(colour(sep.take(R, l.ls, at, levels.sign, drawn_against(l)), locked));
      else sep.pass(at);
      const int64_t above = l.k - sep.lag();
@@ -64,7 +64,7 @@ index 0c71556..b6059b6 100644
      before_draw(above);
      if (sep.draw(field_row(above))) row_drawn(above);
    }
-@@ -726,6 +737,7 @@ private:
+@@ -751,6 +762,7 @@ private:
      part_y = 0;
      std::fill(row_t.begin(), row_t.end(), 0);
      std::fill(row_hit.begin(), row_hit.end(), 0);
@@ -72,7 +72,7 @@ index 0c71556..b6059b6 100644
      bad_from = -1;
      ec_up_k = -2;
    }
-@@ -1263,12 +1275,26 @@ private:
+@@ -1288,12 +1300,26 @@ private:
      if (vbi_run >= 3) wide_state.store(result, std::memory_order_relaxed);
    }
  
@@ -103,7 +103,7 @@ index 0c71556..b6059b6 100644
      vgaps++;
      loop_reset();
      if (acquiring || faint()) return;
-@@ -1283,6 +1309,17 @@ private:
+@@ -1308,6 +1334,17 @@ private:
      bad_from = -1;
    }
  
@@ -121,7 +121,7 @@ index 0c71556..b6059b6 100644
    // ---- Steady lines (set_steady_lines): the line timing as a gear-shifted second-order loop ----
    // The line PLL steers each line's start a share kp of the way to its hsync and the line period by ki of the error
    // (phase and frequency: a type-2 loop, which follows a transmitter whose line rate is off without a standing
-@@ -1513,7 +1550,11 @@ void FrontEnd::decode(const float *d, size_t n, const uint8_t *bad, double t_end
+@@ -1539,7 +1576,11 @@ void FrontEnd::decode(const float *d, size_t n, const uint8_t *bad, double t_end
    }
  }
  
@@ -135,10 +135,10 @@ index 0c71556..b6059b6 100644
  void FrontEnd::set_async_frames(bool on) { _dec->async_frames = on; }
  
 diff --git a/native/dsp/video.h b/native/dsp/video.h
-index ad1a925..ad68cbf 100644
+index 8e418ff26d177087586d4bf578d701cd370cc3a6..7b125896eb5f40f39bdc5bb46ab47d4a5b8c2aa2 100644
 --- a/native/dsp/video.h
 +++ b/native/dsp/video.h
-@@ -89,6 +89,7 @@ struct DecoderStats {
+@@ -90,6 +90,7 @@ struct DecoderStats {
    float dn_still = 0;                     // ... and the fraction of the last field it blended (0..1)
    int wide = -1;                          // the camera's widescreen signal (PAL WSS / NTSC ID-1): -1 none, 0 4:3, 1 16:9
    uint64_t vgaps = 0;                     // times FrontEnd::gap() dropped a half-drawn field
@@ -160,28 +160,28 @@ index ad1a925..ad68cbf 100644
    // the decoding thread goes straight on with the next lines. Call on the decoding thread.
    void set_async_frames(bool on);
 diff --git a/native/tools/kp_replay.cpp b/native/tools/kp_replay.cpp
-index a00439a..5b9da78 100644
+index 510b958bedaea44df8644631131396036984d641..bbafb1d2be9860c58f0012ba9d2cce23e48d781d 100644
 --- a/native/tools/kp_replay.cpp
 +++ b/native/tools/kp_replay.cpp
-@@ -40,6 +40,8 @@ int main(int argc, char **argv) {
+@@ -43,6 +43,8 @@ int main(int argc, char **argv) {
    std::string file, file_b;
    double offset = NAN, start = 0, seconds = 0, cnr = 0, fs = 40e6, mix = 0;
-   bool frames = false, woven = false, as20 = false, comb = false, only_b = false, select = false;
+   bool frames = false, woven = false, as20 = false, comb = false, only_b = false, select = false, undc = false;
 +  double drop = 0;
 +  bool drop_unknown = false;
    int skew = -1;
    DecoderOpts o;
    for (int i = 1; i < argc; i++) {
-@@ -65,6 +67,8 @@ int main(int argc, char **argv) {
-     else if (k == "--only-b") only_b = true;
+@@ -69,6 +71,8 @@ int main(int argc, char **argv) {
      else if (k == "--select") select = true;
+     else if (k == "--undc") undc = true;  // the adapter's DC filter undone ahead of the combiner, as the radio does
      else if (k == "--skew") skew = std::atoi(v());
 +    else if (k == "--drop") drop = std::atof(v());  // Play RX: lose each bank of 8192 samples with this chance (FrontEnd::gap)
 +    else if (k == "--drop-unknown") drop_unknown = true;  // ... and tell the decoder of the gap without its length
      else if (k == "-v") set_log_debug(true);
      else if (k[0] != '-') file = k;
      else {
-@@ -240,8 +244,19 @@ int main(int argc, char **argv) {
+@@ -245,8 +249,19 @@ int main(int argc, char **argv) {
    uint64_t last_frames = 0;
    const auto t0 = std::chrono::steady_clock::now();
    while (done < total) {
@@ -202,7 +202,7 @@ index a00439a..5b9da78 100644
      if (noise_sd > 0)
        for (size_t i = 0; i < n; i++) x[i] += cf(noise_sd * nd(rng), noise_sd * nd(rng));
      if (noise_sd > 0 && fb)  // (its own noise: what two antennas are for)
-@@ -284,6 +299,8 @@ int main(int argc, char **argv) {
+@@ -293,6 +308,8 @@ int main(int argc, char **argv) {
                 (unsigned long long)s.level_jumps, (unsigned long long)s.fields_coasted, (unsigned long long)s.starts_put_right,
                 (unsigned long long)s.holds, (unsigned long long)s.filter_changes,
                 s.lines ? 100.0 * s.lines_locked / s.lines : 0.0);

@@ -109,8 +109,7 @@ cd PlayRX
 ```
 
 The build script gets the rest ready itself (`scripts/prepare-source.sh`): kepyur with the patches in `patches/`,
-and wifi-sdr, devourer and libusb as Play RX builds them, taken from the last release's source package (it
-downloads that once, about 40 MB, into `build/`).
+and wifi-sdr, devourer and libusb at the commits kepyur records, with theirs.
 
 ## 5. Build
 

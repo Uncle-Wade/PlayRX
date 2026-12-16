@@ -1,5 +1,5 @@
 diff --git a/native/dsp/log.h b/native/dsp/log.h
-index 5e4f681..a16d2dc 100644
+index 5e4f6819c7deb914c8b57489809c3acae0c8d30c..a16d2dc9b84fb1cc93e9f7f7ebb4139824df3543 100644
 --- a/native/dsp/log.h
 +++ b/native/dsp/log.h
 @@ -8,7 +8,12 @@ enum class LogLevel { Debug, Info, Warn, Error };

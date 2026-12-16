@@ -173,7 +173,7 @@ const char *rx_state_name(RxState s) {
 Receiver::Receiver(Logger_t log) : _log(std::move(log)) {}
 Receiver::~Receiver() { close(); }
 
-void Receiver::set_state(RxState s, const std::string &err) {
+void Receiver::set_state(RxState s, const std::string &err, RxGaveUp) {
   std::lock_guard<std::mutex> l(_m);
   _st.state = s;
   _st.error = err;
@@ -237,7 +237,7 @@ void Receiver::stop() {
 
 void Receiver::set(const RxSettings &s) {
   std::lock_guard<std::mutex> l(_m);
-  // a change of the fixed gain alone: the real 8812BU stream follows it while it runs (wifi-sdr-0003 live gain)
+  // a change of the fixed gain alone: the real 8812BU stream follows it while it runs (wifi-sdr's live gain)
   RxSettings a = _set, b = s;
   a.gain_db = b.gain_db = 0;
   const bool gain_only = !s.agc && !_set.agc && a.freq == b.freq && a.centre == b.centre &&
@@ -246,7 +246,7 @@ void Receiver::set(const RxSettings &s) {
   if (!gain_only) _restart = true;
 }
 
-// Play RX (wifi-sdr-0004): the radio set up again. In the simulator it also ends a deaf spell (PLAYRX_SIM_DEAF),
+// Play RX (wifi-sdr-0001): the radio set up again. In the simulator it also ends a deaf spell (PLAYRX_SIM_DEAF),
 // unless PLAYRX_SIM_DEAF_STUBBORN is set: then only opening the adapter again does.
 void Receiver::reprogram() {
   if (!std::getenv("PLAYRX_SIM_DEAF_STUBBORN")) g_sim_deaf_cured = true;
@@ -295,7 +295,7 @@ void Receiver::worker() {
   std::vector<double> ph(recs.size(), 0);
   for (size_t r = 0; r < recs.size(); r++) pos[r] = (static_cast<size_t>(me) * 977777 * 2) % recs[r]->iq.size();
   std::vector<std::complex<float>> acc(N);
-  // 20 MS/s as the 8812BU makes it (wifi-sdr-0005): every other sample of what its 20 MHz receive filter passes.
+  // 20 MS/s as the 8812BU makes it (wifi-sdr's dfir_for): every other sample of what its 20 MHz receive filter passes.
   // PLAYRX_SIM_20=fold: every other sample of the whole 40 MHz (the adapter before that patch: 10-20 MHz from the
   // centre folded in); =avg: the pairs averaged (this simulator before).
   const char *s20 = std::getenv("PLAYRX_SIM_20");

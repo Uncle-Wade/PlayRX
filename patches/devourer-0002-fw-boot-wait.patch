@@ -1,7 +1,8 @@
-diff --git a/external/devourer/src/jaguar2/HalmacJaguar2Fw.cpp b/external/devourer/src/jaguar2/HalmacJaguar2Fw.cpp
---- a/external/devourer/src/jaguar2/HalmacJaguar2Fw.cpp
-+++ b/external/devourer/src/jaguar2/HalmacJaguar2Fw.cpp
-@@ -391,9 +391,14 @@
+diff --git a/src/jaguar2/HalmacJaguar2Fw.cpp b/src/jaguar2/HalmacJaguar2Fw.cpp
+index 07c1bbaa30ca0151c47a625cb7bc5fbb51db0913..603ea77b9a31be8ced88966d72ec745667ce6e60 100644
+--- a/src/jaguar2/HalmacJaguar2Fw.cpp
++++ b/src/jaguar2/HalmacJaguar2Fw.cpp
+@@ -391,9 +391,14 @@ bool HalmacJaguar2Fw::dlfw_end_flow() {
    wlan_cpu_en(true);
    _logger->info("Jaguar2 DLFW: download OK, CPU enabled — polling FW boot");
  

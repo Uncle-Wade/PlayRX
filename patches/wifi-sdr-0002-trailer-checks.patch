@@ -1,0 +1,73 @@
+diff --git a/src/stream88xx.cpp b/src/stream88xx.cpp
+index 79b4e8a6059a348edb632ac007ea06c257ca35e7..a4dc30ed1049d2bb3a6466aca8b9ecb9a2acebd7 100644
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -102,6 +102,12 @@ bool c2h_pending(Reg &r) {
+   }
+ }
+ 
++// Play RX: a trailer's descriptor, with bit 7 of its byte 2 set too: the chip sets it on a trailer that comes a part
++// early ("a8.00.80.80 .. 10", seen on an 8812BU on Windows).
++bool trailer_desc(const uint8_t *p, const uint8_t *trl) {
++  return std::memcmp(p, trl, 2) == 0 && (p[2] & 0x7F) == trl[2] && std::memcmp(p + 3, trl + 3, 9) == 0;
++}
++
+ // A packet the onboard program freed with an RX DMA pulse (SEND in stream8822b.S) comes with K bytes before it,
+ // K a multiple of the 1024-byte USB packet: what had left the chip by then, the packet's own start. The transfer
+ // then fills up (16384 bytes, the packet's descriptor at K) and the rest of the packet comes as one of K - 8 bytes.
+@@ -352,6 +358,25 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+     // "the bank ended after the ADC was back at its start": by then those bytes have long gone, and a host that
+     // ships a little slower, fpvDROID's LG G7+, lost 14 % of its banks to that at 40 MS/s.)
+     const auto late_part = [&](const TrailerStamps &ts) {
++      // Play RX: the parts' stamps count only when they are times of this bank, in order from its start to its end.
++      // Otherwise (an onboard program that does not write them, as Play RX shipped one until 0.9.5.3) every bank would
++      // be late or not by what was lying in the trailer: it is judged by its start and its end alone.
++      uint32_t prev = ts.start5;
++      bool parts = true;
++      for (int k = 0; k < 4 && parts; k++) {
++        parts = static_cast<int32_t>(ts.taken5[k] - prev) >= 0 && static_cast<int32_t>(ts.end5 - ts.taken5[k]) >= 0;
++        prev = ts.taken5[k];
++      }
++      if (!parts) {
++        if (st.parts_off++ == 0)
++          std::fprintf(stderr, "stream: bank %u: the parts' stamps are no times of the bank (%+d %+d %+d %+d fifths of a us "
++                               "from due): judged by start and end alone. An old onboard program (fw/prebuilt-fw)?\n", ts.seq,
++                       static_cast<int32_t>(ts.taken5[0] - ts.target5), static_cast<int32_t>(ts.taken5[1] - ts.target5),
++                       static_cast<int32_t>(ts.taken5[2] - ts.target5), static_cast<int32_t>(ts.taken5[3] - ts.target5));
++        if (static_cast<int32_t>(ts.start5 - ts.target5) > adc_back5(chunk_off(0) - 24) - kPartMargin5)
++          return 0;
++        return static_cast<int32_t>(ts.end5 - ts.target5) > adc_back5(kBankBytes) - kPartMargin5 ? 3 : -1;
++      }
+       for (int k = 0; k < 4; k++) {
+         const auto from = static_cast<int32_t>((k ? ts.taken5[k - 1] : ts.start5) - ts.target5);
+         const auto to = static_cast<int32_t>(ts.taken5[k] - ts.target5);
+@@ -504,7 +529,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+         bool trailer = part == 4;
+         // The trailer a part early: an overrun made the chip end the bank short (the trailer still says
+         // which bank it ends). The bank is incomplete.
+-        if (!trailer && static_cast<size_t>(pl) == 24 + kTrailerPayload && std::memcmp(pd, trl_desc, 12) == 0) {
++        if (!trailer && static_cast<size_t>(pl) == 24 + kTrailerPayload && trailer_desc(pd, trl_desc)) {
+           overrun(framing() + " (the trailer after " + std::to_string(part) + " of 4 data parts)");
+           trailer = true;
+         }
+@@ -523,7 +548,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+         const size_t want_len = 24 + (trailer ? kTrailerPayload : kChunk);
+         if (static_cast<size_t>(pl) != want_len)
+           throw std::runtime_error(framing());
+-        if (std::memcmp(pd, want, 12) != 0) {
++        if (trailer ? !trailer_desc(pd, trl_desc) : std::memcmp(pd, want, 12) != 0) {
+           // A data part of the right length whose descriptor the ADC overwrote before it went out (an
+           // overrun). The trailer's descriptor is not in the ring: a wrong one means the stream is out of step.
+           if (trailer)
+diff --git a/src/stream88xx.h b/src/stream88xx.h
+index abf0ebd56924d969903f26c5986df126fb710f75..61b7e5f6ab43af30e1cdef39002d20d3dad0c6b9 100644
+--- a/src/stream88xx.h
++++ b/src/stream88xx.h
+@@ -112,6 +112,7 @@ struct StreamStats {
+   unsigned skipped = 0;    // banks the on-chip program skipped (StreamCfg::skip_late_us)
+   unsigned stalls = 0;     // timeouts with the C2H request still pending in 0x294: the RX-DMA stall
+   unsigned rx_pulses = 0;  // RX DMA pulses the onboard program gave (StreamCfg::rxdma_pulse_us), as of the last trailer
++  unsigned parts_off = 0;  // Play RX: banks whose parts' stamps were no times of the bank (late_part)
+   unsigned mended = 0;     // packets that came with their start twice after such a pulse, put back together
+   double late_max_us = 0, ship_max_us = 0, end_max_us = 0;
+   double wall_s = 0;

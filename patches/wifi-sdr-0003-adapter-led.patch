@@ -1,11 +1,19 @@
-diff -ru a/src/receiver.cpp b/src/receiver.cpp
---- a/src/receiver.cpp	2026-12-11 19:23:31.640369597 +0000
-+++ b/src/receiver.cpp	2026-12-11 19:34:14.350437129 +0000
-@@ -142,6 +142,12 @@
+diff --git a/external/devourer b/external/devourer
+index aa669e87aee57629516e8daf8a09a2035e2151e2..25d3e44a19527ff64c77b9bf8a63560ae27ad574 160000
+--- a/external/devourer
++++ b/external/devourer
+@@ -1 +1 @@
+-Subproject commit aa669e87aee57629516e8daf8a09a2035e2151e2
++Subproject commit 25d3e44a19527ff64c77b9bf8a63560ae27ad574
+diff --git a/src/receiver.cpp b/src/receiver.cpp
+index d01e2dc7a1c3184fb229fc0af2c41e07ed4f8d81..a9b8530df51e380c65c89a9b1addbd98ff796111 100644
+--- a/src/receiver.cpp
++++ b/src/receiver.cpp
+@@ -307,6 +307,12 @@ void Receiver::open(uint16_t pid, const RxSettings &initial, int bus, const std:
  
  void Receiver::close() {
    stop();
-+  if (_s && !_caps.cu) {  // Play RX (wifi-sdr-0018): the LED off (the CPU is halted: a plain write); gone: nothing
++  if (_s && !_caps.cu) { // Play RX (wifi-sdr-0003): the LED off (the CPU is halted: a plain write); gone: nothing
 +    try {
 +      _s->reg().w8(0x004E, static_cast<uint8_t>((_s->reg().r8(0x004E) & 0x90) | 0x28));
 +    } catch (...) {
@@ -14,51 +22,60 @@ diff -ru a/src/receiver.cpp b/src/receiver.cpp
    _open = false;
    _s.reset();
    std::lock_guard<std::mutex> l(_m);
-@@ -350,6 +356,8 @@
-       c.guard_us = std::max(0, std::atoi(e));
-     c.live_igi = live_gain(cur) ? &_live_igi : nullptr;
+@@ -563,6 +569,8 @@ void Receiver::worker() {
+     after_fault = false;
+     c.live_igi = live_gain(cur, step >= 0) ? &_live_igi : nullptr;
      c.gain_retries = &_gain_retries;
-+    c.led = &_led;  // Play RX (wifi-sdr-0018; Stream8822c leaves it alone)
++    c.led = &_led; // Play RX (wifi-sdr-0003; Stream8822c leaves it alone)
 +    c.gpio_in = _gpio_poll || std::getenv("WSDR_GPIO_LOG") ? &_gpio_in : nullptr;
-     BankMeta meta;
-     meta.gen = gen;
-     meta.cfg = cfg;
-diff -ru a/src/receiver.h b/src/receiver.h
---- a/src/receiver.h	2026-12-11 19:23:31.640441294 +0000
-+++ b/src/receiver.h	2026-12-11 19:34:14.350599569 +0000
-@@ -172,6 +172,14 @@
-   // 8812BU the picture went to nothing at once mid-flight, both paths together, and stayed so through stream
-   // restarts (which leave the channel alone) for ~40 s. ~10 ms of register writes and a restart's ~55 ms hole.
+     c.drop_late = true; // a bank the host collected too late is dropped, not a restart (BankMeta::gap)
+     // The chip skips a bank it would start too late to ship whole before the ADC is back at it: period - guard
+     // - the link's shipping time (USB 2: what open() measured, + kShipMargin for a continuous run; USB 3:
+diff --git a/src/receiver.h b/src/receiver.h
+index cc9cefe029a6f66d4485a7500ad8280c419b5522..465ce3fe7b3d9306899116ef5048d37b05be3d29 100644
+--- a/src/receiver.h
++++ b/src/receiver.h
+@@ -250,6 +250,13 @@ public:
+   // Play RX: the radio set up again at once with the settings it has: the channel tuned afresh and the stream restarted.
+   // For an RX path gone deaf mid-stream, which a stream restart alone (it leaves the channel alone) does not cure.
    void reprogram();
-+  // Play RX (wifi-sdr-0018): the adapter's LED on or off (8812BU: its WL LED). Applied while the stream runs, a few
++  // Play RX (wifi-sdr-0003): the adapter's LED on or off (8812BU: its WL LED). Applied while the stream runs, a few
 +  // banks later, and at each start of a run; close() turns it off. The 8812CU / 8812EU: nothing (not wired yet).
 +  void set_led(bool on) { _led.store(on, std::memory_order_relaxed); }
-+  // Play RX (wifi-sdr-0018), for the WPS button later: the GPIO inputs (bits 0-15: GPIO0-15) as last read while a
-+  // continuous run streamed, about every 100 ms; 0 until then. Read only while set_gpio_poll(true) (from the next
-+  // start of a run) or the environment has WSDR_GPIO_LOG (which also logs each change). 8812BU only.
++  // Play RX, for the WPS button later: the GPIO inputs (bits 0-15) as last read while a continuous run streamed, about
++  // every 100 ms; only while set_gpio_poll(true) (from the next start of a run) or WSDR_GPIO_LOG is set. 8812BU only.
 +  void set_gpio_poll(bool on) { _gpio_poll.store(on, std::memory_order_relaxed); }
 +  uint32_t gpio_in() const { return _gpio_in.load(std::memory_order_relaxed); }
-   RxSettings settings() const;
-   RxStatus status() const;
- 
-@@ -212,6 +220,8 @@
-   bool live_gain(const RxSettings &x) const { return !_caps.cu && !x.agc && x.rate_sel >= _caps.min_rate_sel; }
-   std::atomic<int> _live_igi{0}; // IGI of _set.gain_db, for the running stream
-   std::atomic<uint32_t> _gain_retries{0};
-+  std::atomic<bool> _led{false}, _gpio_poll{false};  // Play RX (wifi-sdr-0018): set_led, set_gpio_poll
+   // Play RX: false: stream faults in a row end the worker (StreamFailing) with no in-place re-open between them. For
+   // an owner that opens the adapter again itself. Before start().
+   void set_reopen_in_place(bool on) { _reopen_in_place = on; }
+@@ -365,6 +372,8 @@ private:
+   uint32_t _sweep_pass = 0, _sweep_id = 0; // _sweep_id: bumped by every sweep() call
+   BankSink _sink;
+   std::atomic<bool> _active{false}, _restart{false}, _open{false};
++  std::atomic<bool> _led{false}, _gpio_poll{false}; // Play RX: set_led, set_gpio_poll
 +  std::atomic<uint32_t> _gpio_in{0};
-   std::thread _worker;
- };
- 
-diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
---- a/src/stream88xx.cpp	2026-12-11 19:23:31.640032273 +0000
-+++ b/src/stream88xx.cpp	2026-12-11 19:34:14.349789023 +0000
-@@ -190,11 +190,11 @@
-   } igi_reg[2] = {{0x0C50, 0}, {0x0E50, 0}};
-   const bool live = _c.live_igi && _c.la.igi >= 0 && !_c.gapped && !_c.synthetic;
-   int live_ph = -1, live_want = 0, live_applied = 0, live_fails = 0;
--  const auto live_gain = [&] {
-+  const auto live_gain = [&]() -> bool {  // (Play RX, wifi-sdr-0018: false when it had nothing to do)
+   std::atomic<bool> _retune{false}; // Play RX: reprogram()
+   bool _reopen_in_place = true;     // Play RX: set_reopen_in_place()
+   std::atomic<int> _live_igi{0}; // IGI of _set.gain_db, for the running stream
+diff --git a/src/stream88xx.cpp b/src/stream88xx.cpp
+index a4dc30ed1049d2bb3a6466aca8b9ecb9a2acebd7..20965c7cb010f750d223eaa4049bf8ab8334cccb 100644
+--- a/src/stream88xx.cpp
++++ b/src/stream88xx.cpp
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <deque>
+ #include <optional>
+@@ -191,11 +192,11 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+   // last write may be mixed (BankInfo::igi -1).
+   bool mixed = false;
+   uint64_t write_bound = 0; // first bank captured after the latest write
+-  const auto live_gain = [&](uint64_t seq) {
++  const auto live_gain = [&](uint64_t seq) -> bool { // (Play RX: false when it had nothing to do)
      if (live_ph < 0) {
        const int w = _c.live_igi->load(std::memory_order_relaxed) & 0x7F;
        if (w == live_applied)
@@ -67,18 +84,17 @@ diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
        live_want = w;
        live_ph = live_fails = 0;
      }
-@@ -232,6 +232,108 @@
-       if (_c.gain_retries)
-         ++*_c.gain_retries;
+@@ -244,6 +245,107 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
+         _c.gain_retries->fetch_add(1, std::memory_order_relaxed);
+       again();
      }
 +    return true;
 +  };
-+  // Play RX (wifi-sdr-0018): the adapter's LED (StreamCfg::led). The 8822B's WL LED is GPIO8: REG_LED_CFG + 2
++  // Play RX (wifi-sdr-0003): the adapter's LED (StreamCfg::led). The 8822B's WL LED is GPIO8: REG_LED_CFG + 2
 +  // (0x4E) bit 5 gives the pin to the LED, bits 0-2 its mode (0: software), bit 6 cleared, bit 3 the LED off (1) or
 +  // on (0) (halmac pinmux_wl_led_sw_ctrl_88xx / GPIO8_WL_LED_8822B). Bits 4 and 7 are left as they are. While the
 +  // streamer runs it goes as the gain does (see above): the byte read from the table, written, read back.
 +  constexpr uint16_t kLedReg = 0x004E;
-+  const bool tab = (live || _c.led) && !_c.gapped && !_c.synthetic;  // the table on the debug window's page
 +  uint8_t led_keep = 0;
 +  int led_ph = -1, led_fails = 0, led_gap = 0;
 +  bool led_want = false, led_applied = false;
@@ -134,7 +150,7 @@ diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
 +    }
 +    return true;
 +  };
-+  // Play RX (wifi-sdr-0018): the GPIO inputs (StreamCfg::gpio_in), for the WPS button later; nothing acts on them yet
++  // Play RX (wifi-sdr-0003): the GPIO inputs (StreamCfg::gpio_in), for the WPS button later; nothing acts on them yet
 +  int gpio_ph = 0;
 +  uint32_t gpio_lo = 0;
 +  auto gpio_next = clk::now();
@@ -162,71 +178,55 @@ diff -ru a/src/stream88xx.cpp b/src/stream88xx.cpp
 +  };
 +  // At most one control transfer per bank, and a sequence that relies on the last read (gain, LED) is not broken
 +  // into by another: the one under way goes on first.
-+  const auto io_step = [&] {
++  const auto io_step = [&](uint64_t seq) {
 +    if (led_ph >= 0) {  // (an LED change under way holds the others off until it is done, at its own pace)
 +      led_step();
 +      return;
 +    }
-+    if (live && live_gain())
++    if (live && live_gain(seq))
 +      return;
-+    if (live_ph < 0 && _c.led && tab && led_step())
++    if (live_ph < 0 && _c.led && !_c.gapped && !_c.synthetic && led_step())
 +      return;
 +    if (live_ph < 0 && _c.gpio_in && !_c.gapped && !_c.synthetic)
 +      gpio_step();
    };
-   // The whole start sequence; repeatable (load() halts and platform-resets the CPU first).
-   const auto start = [&] {
-@@ -242,6 +344,15 @@
-       g.keep = r.r8(g.reg) & 0x80;
+   // The gain of a bank just delivered, before live_gain() acts on it.
+   const auto bank_gain = [&](uint64_t seq) {
+@@ -274,6 +376,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
      live_ph = -1;
      live_applied = _c.la.igi;
-+    if (_c.led) {  // Play RX (wifi-sdr-0018): the CPU is halted, so a plain write
-+      led_keep = static_cast<uint8_t>(r.r8(kLedReg) & 0x90);
-+      led_applied = led_want = _c.led->load(std::memory_order_relaxed);
-+      r.w8(kLedReg, led_byte(led_applied));
-+      led_ph = -1;
-+      led_fails = led_gap = 0;
-+      led_next = clk::now();
-+    }
+     mixed = false;
 +    gpio_ph = 0;
      if (_c.synthetic) {
        std::vector<uint8_t> pat(kBankBytes);
        for (int b = 0; b < 2; b++) {
-@@ -271,7 +382,7 @@
-       }
-     }
-     cpu.dmem_write(kRecOff, rec, sizeof rec);
--    if (live) { // the last SRAM access before the CPU starts: it leaves the debug window on the table's page
-+    if (tab) { // the last SRAM access before the CPU starts: it leaves the debug window on the table's page
-       uint8_t tab[256];
-       for (int i = 0; i < 256; i++)
-         tab[i] = static_cast<uint8_t>(i);
-@@ -673,8 +784,7 @@
-       st.late_max_us = std::max(st.late_max_us, bi.late_us);
+@@ -643,8 +746,7 @@ StreamStats Stream8822b::run(const std::function<bool(const uint8_t *, const Ban
        st.ship_max_us = std::max(st.ship_max_us, bi.ship_us);
        st.end_max_us = std::max(st.end_max_us, bi.end_us);
+       bi.igi = bank_gain(seq);
 -      if (live)
--        live_gain();
-+      io_step();  // (Play RX, wifi-sdr-0018: was the live gain alone)
+-        live_gain(seq);
++      io_step(seq);  // (Play RX, wifi-sdr-0003: was the live gain alone)
        if (!on_bank(bank.data(), bi))
          break;
      }
-diff -ru a/src/stream88xx.h b/src/stream88xx.h
---- a/src/stream88xx.h	2026-12-11 19:23:31.641231120 +0000
-+++ b/src/stream88xx.h	2026-12-11 19:34:14.349771270 +0000
-@@ -38,6 +38,15 @@
-   // counts EP0 transfers of it the chip refused and that went again with the next bank.
+diff --git a/src/stream88xx.h b/src/stream88xx.h
+index 61b7e5f6ab43af30e1cdef39002d20d3dad0c6b9..bff41f56f9fefdffb1906bf35efb2d2f31e614d9 100644
+--- a/src/stream88xx.h
++++ b/src/stream88xx.h
+@@ -48,6 +48,15 @@ struct StreamCfg {
+   // "Gain changes while streaming"). Stream8822c ignores it.
    const std::atomic<int> *live_igi = nullptr;
-   std::atomic<uint32_t> *gain_retries = nullptr;
-+  // Play RX (wifi-sdr-0018): the adapter's LED (the 8822B's WL LED, GPIO8) on while *led is true. Set at each start
+   std::atomic<unsigned> *gain_retries = nullptr; // counts live-gain transfers the chip refused (each sent again)
++  // Play RX (wifi-sdr-0003): the adapter's LED (the 8822B's WL LED, GPIO8) on while *led is true. Set at each start
 +  // of a run, and while a continuous run streams with the live-gain trick (read the byte from the table, write it,
 +  // read it back): a transfer every 16 banks at most, a change every 500 ms at most, never in the middle of a gain
 +  // change. Stream8822c ignores it.
 +  const std::atomic<bool> *led = nullptr;
-+  // Play RX (wifi-sdr-0018), for the WPS button later: the GPIO inputs read about every 100 ms while a continuous
++  // Play RX (wifi-sdr-0003), for the WPS button later: the GPIO inputs read about every 100 ms while a continuous
 +  // run streams (bits 0-7: GPIO0-7, REG_GPIO_PIN_CTRL 0x44; bits 8-15: GPIO8-15, REG_GPIO_EXT_CTRL 0x60), one read
 +  // per bank between the LED's and the gain's writes. nullptr: not read. Stream8822c ignores it.
 +  std::atomic<uint32_t> *gpio_in = nullptr;
-   // fpvDROID: the onboard program switches the RX DMA enables off and on when the C2H engine has not taken a
-   // request after this many us, which frees a wedged one (SEND in stream8822b.S; unwedge() in stream88xx.cpp). The
-   // engine takes a 16 KiB packet in 38..49 us on USB 3 and in ~350 us on USB 2, where it never wedges: for USB 3
+   // 8822B: bulk-IN is drained this long after the transfers are posted, before the CPU starts. 30 ms
+   // after a bring-up or a re-open; the Receiver uses 10 after a fault (kFaultDrainMs, measured); a sweep
+   // step after a clean one needs 2 (MEASURED, branch

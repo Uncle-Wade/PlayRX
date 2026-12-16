@@ -1,8 +1,8 @@
 diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
-index 5b684b5..0c71556 100644
+index c4774bba6d3d0bc416e517348a8b800b11105c41..37f890ee46de823d3555f5424fa4bf34ff1f97c8 100644
 --- a/native/dsp/video.cpp
 +++ b/native/dsp/video.cpp
-@@ -237,6 +237,7 @@ private:
+@@ -243,6 +243,7 @@ private:
    int part_y = 0;             // the frame's lines [0, part_y) are in and out already
    std::vector<double> row_t;  // when the samples each of the field's rows was drawn from were taken (LineTimes)
    uint64_t frames_out = 0, fields_seen = 0;
@@ -10,7 +10,7 @@ index 5b684b5..0c71556 100644
  
    // ---- Play RX (github.com/scerstt/PlayRX): what it adds to the picture ----
    // Sparkle repair: the front end's click marks by absolute sample index (push_block; 1: patched over, 2: a run too
-@@ -256,7 +257,7 @@ private:
+@@ -262,7 +263,7 @@ private:
    uint64_t dn_px = 0, dn_blend = 0;
    float dn_noise = 3.f, dn_cnoise = 8.f, dn_still = 0;
    // Edge colour (PictureOpts::edge_colour): the row's brightness (0 black .. 1 white) and the row above it
@@ -19,7 +19,7 @@ index 5b684b5..0c71556 100644
    // Still weave (PictureOpts::still_weave): each field's brightness a frame ago and its motion since
    std::vector<uint8_t> sw_prevA, sw_prevB, sw_motA, sw_motB, sw_y;
    uint64_t sw_seen[2] = {~0ull, ~0ull};  // fields_seen when each field (A, B) last ended: weave only with the one just before
-@@ -605,8 +606,9 @@ private:
+@@ -630,8 +631,9 @@ private:
        const int64_t rel = line_idx - field_line0, at = std_ == &kPal ? 22 : 18;
        if (locked && !own && rel >= at - 4 && rel <= at + 1 && vbi_done != fields_seen) vbi_line(ls);
      }
@@ -30,7 +30,7 @@ index 5b684b5..0c71556 100644
      if (comb) comb_line(l, picture, locked);
      else if (picture) notch_line(l, locked);
    }
-@@ -717,6 +719,9 @@ private:
+@@ -742,6 +744,9 @@ private:
  
    // A field begins: strips or not, as the switches say now
    void begin_field() {
@@ -40,7 +40,7 @@ index 5b684b5..0c71556 100644
      field_strips = o.fields && pic.strips;
      part_y = 0;
      std::fill(row_t.begin(), row_t.end(), 0);
-@@ -848,11 +853,11 @@ private:
+@@ -873,11 +878,11 @@ private:
      // smooth lines: A is the lower field, B the upper one (B's line k is drawn above A's line k)
      if (cur_field == 0) haveA = true;
      if (cur_field == 1) haveB = true;
@@ -54,7 +54,7 @@ index 5b684b5..0c71556 100644
      if (!o.fields && haveA && haveB) {
        emit(fieldA, fieldB);
        haveA = haveB = false;
-@@ -926,30 +931,50 @@ private:
+@@ -951,30 +956,50 @@ private:
    // black-to-white, the colour fades out (fully past 0.8): those fringes are brightness mistaken for colour.
    int64_t ec_up_k = -2;  // the row ec_up holds (-2: none)
    void edge_colour_row(uint32_t *row, int64_t k) {
@@ -122,7 +122,7 @@ index 5b684b5..0c71556 100644
  
    // Denoise: the freshly drawn row blended with the same row last field (dn_prev, what was shown) where the two
    // barely differ, brightness and colour each on its own (colour is far noisier on a weak signal, and the eye
-@@ -964,17 +989,24 @@ private:
+@@ -989,17 +1014,24 @@ private:
      uint64_t blended = 0;
      for (int x = 0; x < o.width; x++) {
        const uint32_t c = row[x], p = dn_prev[x];
@@ -151,7 +151,7 @@ index 5b684b5..0c71556 100644
        const float y = py + ay * (cy - py), u = pu + ac * (cu - pu), v = pv + ac * (cv - pv);
        const float r = y + v, b = y + u, g = (y - 0.299f * r - 0.114f * b) * (1.f / 0.587f);
        const auto q = [](float z) { return static_cast<uint32_t>(std::clamp(z + 0.5f, 0.f, 255.f)); };
-@@ -991,7 +1023,7 @@ private:
+@@ -1016,7 +1048,7 @@ private:
    static float hist_sigma(const uint32_t *h, float per_bin, float lo, float hi) {
      uint64_t tot = 0;
      for (int i = 0; i < 256; i++) tot += h[i];
@@ -160,7 +160,7 @@ index 5b684b5..0c71556 100644
      uint64_t c = 0;
      int p = 0;
      for (; p < 255; p++) {
-@@ -1020,17 +1052,28 @@ private:
+@@ -1045,17 +1077,28 @@ private:
      const size_t n_px = f.size() / 4, W = static_cast<size_t>(o.width);
      if (prev.size() != n_px) prev.assign(n_px, 0), mot.assign(n_px, 255);
      sw_y.resize(n_px);
@@ -199,7 +199,7 @@ index 5b684b5..0c71556 100644
      }
      prev.swap(sw_y);
      sw_seen[which] = fields_seen;
-@@ -1043,21 +1086,35 @@ private:
+@@ -1068,21 +1111,35 @@ private:
    static constexpr int kStill = 10, kMoving = 26;
    static void still_weave(uint8_t *frame, const uint8_t *g, const uint8_t *mf, const uint8_t *mg, bool upper, int W, int A) {
      const size_t rowb = static_cast<size_t>(W) * 4;
@@ -248,10 +248,10 @@ index 5b684b5..0c71556 100644
      }
    }
 diff --git a/native/dsp/video.h b/native/dsp/video.h
-index 9b78795..ad1a925 100644
+index 25234ebf767a89f0acea9df7075be3e192814e9f..8e418ff26d177087586d4bf578d701cd370cc3a6 100644
 --- a/native/dsp/video.h
 +++ b/native/dsp/video.h
-@@ -132,7 +132,7 @@ struct DecoderOpts {
+@@ -133,7 +133,7 @@ struct DecoderOpts {
  // takes effect within a line of video, without rebuilding the decoder (but the comb filter: as the FrontEnd was
  // made), and none of the switches holds the picture back (no added delay). All off by default. Smooth lines is from Play RX (github.com/scerstt/PlayRX,
  // GPL-2.0), where it was tuned on RTL8812BU adapters.
@@ -260,7 +260,7 @@ index 9b78795..ad1a925 100644
  struct PictureOpts {
    // Comb filter: how colour is kept out of the picture's brightness.
    //  on:  the whole-line separator (line_separator.h): one 3-line comb for brightness and colour. The fine
-@@ -170,6 +170,12 @@ struct PictureOpts {
+@@ -171,6 +171,12 @@ struct PictureOpts {
    bool edge_colour : 1 = false;
    bool channel_filter : 1 = false;
    bool still_weave : 1 = false;

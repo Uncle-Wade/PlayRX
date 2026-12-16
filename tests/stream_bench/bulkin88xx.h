@@ -13,9 +13,11 @@ extern unsigned starts;         // InOrderReader::start() calls (stream starts)
 namespace wsdr {
 class InOrderReader {
 public:
-  InOrderReader(libusb_device_handle *, libusb_context *, int) {}
+  InOrderReader(libusb_device_handle *, libusb_context *, int depth, int = 16384) : _depth(depth) {}
   void start() { fake::starts++; }
   void drain(unsigned) {}
+  size_t ready() { return fake::queue.size(); }
+  size_t depth() const { return _depth; }
   void stop() {}
   struct Done { const uint8_t *data; int len; int status; };
   bool next(Done &d, unsigned) {
@@ -29,5 +31,6 @@ public:
   void release() {}
 private:
   fake::Pkt _cur;
+  size_t _depth;
 };
 } // namespace wsdr

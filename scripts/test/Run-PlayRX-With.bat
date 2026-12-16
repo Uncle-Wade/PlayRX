@@ -5,9 +5,8 @@ rem   Run-PlayRX-With.bat WSDR_URB_DEPTH=256 WSDR_GUARD_US=20
 rem The radio libraries read (patches\README.md has the story of each):
 rem   WSDR_URB_DEPTH=N      bulk-IN transfers kept posted to the adapter (default: 768 at 40 MS/s, 256 below)
 rem   WSDR_GUARD_US=N       the wait after the trailer before the next bank, in us (default 20)
-rem   WSDR_WEDGE_US=N       the wait before the adapter frees a wedged C2H engine itself, in us (0: never)
+rem   WSDR_WEDGE_US=N       the adapter frees a USB 3 stall itself after N us, from the start (default: 100 once one was met; 0: never)
 rem   WSDR_SKIP=0           the adapter ships late banks too, instead of skipping them on the chip
-rem   WSDR_NO_BOGUS=1       leave out the check that drops banks with impossible time stamps (wifi-sdr-0006)
 rem   WSDR_FW_TABLE_OFLD=0  tune without the on-chip table offload
 rem   LIBUSB_WINUSB_RAW_IO=0  no WinUSB RAW_IO (40 MS/s needs it)
 rem   PLAYRX_NO_WATCHDOG=1  no restart after a crash or freeze

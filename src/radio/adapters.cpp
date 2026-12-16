@@ -4,7 +4,7 @@
 
 #include <memory>
 
-#include "receiver.h"  // wsdr::model_pid, kPid8812bu
+#include "receiver.h"  // wsdr::realtek_pid, kPid8812bu
 #include "usbmode.h"   // wsdr::request_usb3
 
 namespace arx {
@@ -19,7 +19,7 @@ std::vector<AdapterInfo> list_adapters() {
   for (ssize_t i = 0; i < n; i++) {
     libusb_device_descriptor dd{};
     if (libusb_get_device_descriptor(list[i], &dd) != 0) continue;
-    if (wsdr::model_pid(dd.idVendor, dd.idProduct) != wsdr::kPid8812bu) continue;
+    if (wsdr::realtek_pid(dd.idVendor, dd.idProduct) != wsdr::kPid8812bu) continue;
     AdapterInfo a;
     a.bus = libusb_get_bus_number(list[i]);
     uint8_t p[8];

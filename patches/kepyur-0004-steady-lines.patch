@@ -1,5 +1,5 @@
 diff --git a/native/dsp/video.cpp b/native/dsp/video.cpp
-index 46cf7f2..1e550c7 100644
+index 64d267031c18d730b81574e539fed4ed33211daf..d9ea8aa8266d3b2605deb1993b14afe90757ac83 100644
 --- a/native/dsp/video.cpp
 +++ b/native/dsp/video.cpp
 @@ -38,7 +38,7 @@ namespace kp {
@@ -29,7 +29,7 @@ index 46cf7f2..1e550c7 100644
      if (!acquiring && line_start >= 0) {
        s.grid = line_start;
        s.field = cur_field;
-@@ -282,6 +286,11 @@ private:
+@@ -288,6 +292,11 @@ private:
    std::condition_variable fcv;
    FrameJob fjob;
    bool fjob_have = false, f_quit = false;
@@ -41,15 +41,15 @@ index 46cf7f2..1e550c7 100644
    // fpvDROID: re-phase instead of re-acquire. After a jump in the signal (stream restart, a dropped bank)
    // the hsyncs keep coming, one line apart, but outside the PLL's window. A run of them on a steady grid
    // while the PLL freewheels moves the line grid onto them within a few lines.
-@@ -489,6 +498,7 @@ private:
-   }
- 
+@@ -507,6 +516,7 @@ private:
+   // The lock is lost: the signal is acquired again.
    void restart_acquisition() {
+     losses++;
 +    loop_reset();
      acquiring = true;
      acq_n = 0;
-     lines = lines_locked = 0;
-@@ -815,6 +825,7 @@ private:
+     flip.restart();
+@@ -841,6 +851,7 @@ private:
      if (v.levels) levels.set(v.levels->tip, v.levels->blank);
      if (v.rephased) {  // the signal had moved, and the grid is on it again
        rephases++;
@@ -57,7 +57,7 @@ index 46cf7f2..1e550c7 100644
        stream_epoch++;
        rhythm.doubt();
        vert.reset();
-@@ -1192,6 +1203,7 @@ private:
+@@ -1218,6 +1229,7 @@ private:
    void take_gap() {
      if (!gap_pending.exchange(false, std::memory_order_relaxed)) return;
      vgaps++;
@@ -65,7 +65,7 @@ index 46cf7f2..1e550c7 100644
      if (acquiring || faint()) return;
      cur_field = -1;
      field_strips = false;
-@@ -1204,6 +1216,60 @@ private:
+@@ -1230,6 +1242,60 @@ private:
      bad_from = -1;
    }
  
@@ -126,7 +126,7 @@ index 46cf7f2..1e550c7 100644
    // Is a pulse that begins at edge the third or later of a run of strays a line apart?
    bool in_a_run(double edge) const {
      return stray_run >= 2 && last_stray >= 0 && std::fabs(edge - last_stray - T) < 0.03 * T;
-@@ -1247,8 +1313,14 @@ private:
+@@ -1273,8 +1339,14 @@ private:
          // hs_len follows the pulses a sixteenth of a sample at a time, whatever their length: one that something
          // ran into does not move it
          hs_len = hs_len > 0 ? hs_len + std::clamp(len - hs_len, -1.0, 1.0) * (1.0 / 16) : len;
@@ -143,7 +143,7 @@ index 46cf7f2..1e550c7 100644
        }
        miss_run = 0;
        stray_run = 0;
-@@ -1261,6 +1333,7 @@ private:
+@@ -1287,6 +1359,7 @@ private:
      last_stray = edge;
      if (stray_run >= 6 && miss_run >= 4) {
        rephases++;
@@ -152,10 +152,10 @@ index 46cf7f2..1e550c7 100644
        if (faint()) rhythm.doubt();
        else rhythm.forget();
 diff --git a/native/dsp/video.h b/native/dsp/video.h
-index 2e7b0f3..9b78795 100644
+index a77600e1de2a6fdae627ce79ee09367fe1395ef2..25234ebf767a89f0acea9df7075be3e192814e9f 100644
 --- a/native/dsp/video.h
 +++ b/native/dsp/video.h
-@@ -89,6 +89,8 @@ struct DecoderStats {
+@@ -90,6 +90,8 @@ struct DecoderStats {
    float dn_still = 0;                     // ... and the fraction of the last field it blended (0..1)
    int wide = -1;                          // the camera's widescreen signal (PAL WSS / NTSC ID-1): -1 none, 0 4:3, 1 16:9
    uint64_t vgaps = 0;                     // times FrontEnd::gap() dropped a half-drawn field
@@ -164,7 +164,7 @@ index 2e7b0f3..9b78795 100644
  };
  
  struct DecoderOpts {
-@@ -188,6 +190,12 @@ bool repair_on();
+@@ -189,6 +191,12 @@ bool repair_on();
  // Smooth lines (PictureOpts::smooth_lines) for every decoder, on top of each FrontEnd's own switch.
  void set_smooth_lines(bool on);
  bool smooth_lines_on();
@@ -178,7 +178,7 @@ index 2e7b0f3..9b78795 100644
  // priority like the caller's and to name it.
  void set_thread_hook(void (*hook)(const char *what));
 diff --git a/native/tools/kp_replay.cpp b/native/tools/kp_replay.cpp
-index 0fe4cd8..a00439a 100644
+index 8a5ffc1b8d77af7393931b7ae67925991fbee344..510b958bedaea44df8644631131396036984d641 100644
 --- a/native/tools/kp_replay.cpp
 +++ b/native/tools/kp_replay.cpp
 @@ -5,6 +5,7 @@
@@ -188,8 +188,8 @@ index 0fe4cd8..a00439a 100644
 +//   kp_replay REC.cs16 --steady: Play RX's steady lines (set_steady_lines)
  //   kp_replay REC.cs16 --b REC-b.cs16 [--only-b] [--select] [--skew N]
  //       the second antenna's recording beside it (kepyur's own two-antenna recordings): both are combined
- //       (dsp/combine.h) and decoded. --only-b: antenna B alone, to compare. --select: the cleaner antenna alone
-@@ -59,6 +60,7 @@ int main(int argc, char **argv) {
+ //       (dsp/combine.h) and decoded. --undc (with or without --b): the adapter's DC filter undone first
+@@ -62,6 +63,7 @@ int main(int argc, char **argv) {
      else if (k == "--no-hold") o.hold = false;
      else if (k == "--no-coast") o.coast = false;
      else if (k == "--no-filter") o.channel_filter = false;

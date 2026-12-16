@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <set>
 #include <initializer_list>
 #include <string>
@@ -13,6 +14,7 @@
 
 namespace fake {
 extern std::function<int(uint16_t, bool)> ctrl_fail;
+extern std::map<uint16_t, uint32_t> regs;
 }
 using namespace wsdr;
 
@@ -27,10 +29,13 @@ struct Fault {
   bool short_early = false;   // the trailer after 3 data parts (a8.00.80.80: bit 7 of byte 2 set)
   int overwrite = -1;         // this data part's descriptor overwritten by the ADC (00 .. 10)
   int chip_skip = 0;          // the chip skipped this many banks before this one (seq jump, counted)
+  int pulsed = -1;            // this data part stalled and was freed by the chip's RX DMA pulse: its first 8192 bytes twice
   bool stale_taken = false;   // the parts' stamps never written (Wade's 8812BU)
 };
 
 std::function<Fault(uint32_t)> g_fault;
+bool g_stall = false;  // the chip stops sending for good at bank 500, its request left pending (the RX-DMA stall)
+unsigned g_pulse_us = 0; // StreamCfg::rxdma_pulse_us
 int g_rate_sel = 1; // 1: 40 MS/s, 2: 20 MS/s (the bench runs every case at both)
 uint32_t g_seq = 0, g_skipped = 0, g_total = 0;
 std::atomic<bool> g_stop{false};
@@ -80,6 +85,8 @@ void refill() {
     g_stop = true;
     return;
   }
+  if (g_stall && g_seq == 500)
+    return;
   Fault f = g_fault ? g_fault(g_seq) : Fault{};
   if (f.chip_skip) {
     g_seq += static_cast<uint32_t>(f.chip_skip);
@@ -89,8 +96,20 @@ void refill() {
   if (f.lost_whole)
     return;
   const int parts = f.short_early ? 3 : 4;
-  for (int k = 0; k < parts; k++)
-    fake::queue.push_back(data_pkt(seq, k, k == f.overwrite));
+  for (int k = 0; k < parts; k++) {
+    fake::Pkt p = data_pkt(seq, k, k == f.overwrite);
+    if (k == f.pulsed) { // (stream88xx.cpp pulsed_packet_at: K bytes of its start, the packet again up to a full transfer, the rest)
+      constexpr size_t K = 8192, kFull = 16384;
+      fake::Pkt a, b;
+      a.b.assign(p.b.begin(), p.b.begin() + K);
+      a.b.insert(a.b.end(), p.b.begin(), p.b.begin() + (kFull - K));
+      b.b.assign(p.b.begin() + (kFull - K), p.b.end());
+      fake::queue.push_back(a);
+      fake::queue.push_back(b);
+    } else {
+      fake::queue.push_back(p);
+    }
+  }
   if (!f.lost_trailer)
     fake::queue.push_back(trailer_pkt(seq, f, f.short_early));
 }
@@ -98,7 +117,8 @@ void refill() {
 struct Result {
   uint64_t delivered = 0;
   std::string error;
-  unsigned mid_drops = 0, gain_retries = 0;
+  unsigned mid_drops = 0, gain_retries = 0, mended = 0, stalls = 0;
+  bool right = true;  // every bank delivered holds its own samples
 };
 
 Result run(uint32_t banks, std::function<Fault(uint32_t)> fault, int live_igi = -1,
@@ -115,15 +135,26 @@ Result run(uint32_t banks, std::function<Fault(uint32_t)> fault, int live_igi = 
   c.la.rate_sel = g_rate_sel;
   c.la.igi = 40;
   c.depth = 768;
+  c.drop_late = true;  // as the Receiver sets it
+  c.rxdma_pulse_us = g_pulse_us;
+  c.skip_late_us = g_rate_sel == 1 ? 5 : 209;
   std::atomic<int> igi{live_igi};
-  std::atomic<uint32_t> retries{0};
+  std::atomic<unsigned> retries{0};
   if (live_igi >= 0)
     c.live_igi = &igi;
   c.gain_retries = &retries;
   Result r;
-  StreamStats st = Stream8822b(s, c).run([&](const uint8_t *, const BankInfo &) { r.delivered++; return true; }, &g_stop);
+  StreamStats st = Stream8822b(s, c).run([&](const uint8_t *b, const BankInfo &bi) {
+    r.delivered++;
+    for (int k = 0; k < 4 && r.right; k++) // (data_pkt's bytes, in the middle of each part)
+      for (size_t i = 4000; i < 4064; i++)
+        r.right &= b[Stream8822b::kPrefix + k * kChunk + i] == static_cast<uint8_t>((bi.seq * 7 + k * 13 + i + 24) & 0xFF);
+    return true;
+  }, &g_stop);
   r.error = st.error;
-  r.mid_drops = st.mid_drops;
+  r.mid_drops = st.drops;
+  r.mended = st.mended;
+  r.stalls = st.stalls;
   r.gain_retries = retries.load();
   return r;
 }
@@ -177,6 +208,23 @@ int run_all() {
 
   r = run(N, [](uint32_t s) { Fault f; f.lost_trailer = s >= 1000 && s < 3000; return f; });
   check("every trailer lost for 2000 banks: ends", !r.error.empty(), r);
+
+  // the RX-DMA stall (USB 3): without the pulse the run ends and says what it was; with it the chip frees the packet
+  // itself, which comes with its start twice and is put back together with nothing lost
+  g_stall = true;
+  fake::regs[0x0294] = 0x10000;
+  r = run(N, nullptr);
+  check("the chip stalls for good: ends, counted as a stall", !r.error.empty() && r.stalls == 1 && r.delivered == 500, r);
+  g_stall = false;
+  fake::regs.erase(0x0294);
+  g_pulse_us = 100;
+  r = run(N, [](uint32_t s) { Fault f; f.pulsed = s % 100 == 50 ? static_cast<int>(s / 100 % 4) : -1; return f; });
+  check("packets freed by the chip's pulse: put back together", r.error.empty() && r.delivered == N && r.mended == N / 100 && r.right, r);
+  r = run(N, [](uint32_t s) { Fault f; f.pulsed = s >= 1000 && s < 2000 ? 0 : -1; return f; });
+  check("a storm: every bank of 1000 stalls and is freed", r.error.empty() && r.delivered == N && r.mended == 1000 && r.right, r);
+  r = run(N, nullptr);
+  check("the pulse armed, nothing stalls", r.error.empty() && r.delivered == N && r.mended == 0 && r.right, r);
+  g_pulse_us = 0;
 
   // live gain: 30 dB pinned at the start (igi 40), then asked for another; transfers to the IGI registers fail
   int pipes = 5;

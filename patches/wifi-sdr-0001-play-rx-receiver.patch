@@ -1,0 +1,269 @@
+diff --git a/src/receiver.cpp b/src/receiver.cpp
+index c6653b1c49787b47de7a9ce9a8cf19adef5644c5..d01e2dc7a1c3184fb229fc0af2c41e07ed4f8d81 100644
+--- a/src/receiver.cpp
++++ b/src/receiver.cpp
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
+ #include <stdexcept>
+ #include <tuple>
+ 
+@@ -19,6 +20,19 @@ using clk = std::chrono::steady_clock;
+ // pulse (StreamCfg::rxdma_pulse_us): the engine takes a 16 KiB packet in 38..49 us at USB 3.
+ constexpr unsigned kRxdmaPulseUs = 100;
+ 
++// Play RX: set_usb3_recovery
++static std::atomic<bool> g_usb3_recovery{true};
++void set_usb3_recovery(bool on) { g_usb3_recovery = on; }
++bool usb3_recovery() { return g_usb3_recovery; }
++// Play RX (after fpvDROID's g_wedge_seen): a run of any Receiver of this process met the RX-DMA stall. An owner that
++// opens the adapter again makes a new Receiver, which would otherwise pay a stalled run to find out again.
++static std::atomic<bool> g_stall_seen{false};
++// Play RX: an environment variable as a number, for trying a setting out; unset: otherwise
++static int env_int(const char *name, int otherwise) {
++  const char *e = std::getenv(name);
++  return e && *e ? std::atoi(e) : otherwise;
++}
++
+ double utc_now() {
+   return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+ }
+@@ -56,7 +70,17 @@ int Receiver::channel_for(double freq, int width) {
+ // ships ~19 us slower (fpvDROID's LG G7) a stale start in 46 % of the banks (1.9 % of the samples); 4 us left
+ // 0.04 % there, and here 0 stale banks in 293k at 20, 8 and 4 us alike (evidence/guard/). 2 us broke a run on
+ // a Pixel 8 Pro (fpvDROID PR 58). The 8812CU and gapped runs keep 20 (a gapped bank ships with the LA stopped).
+-static int continuous_guard_us(int rate_sel, bool cu) { return !cu && rate_sel == 1 ? 4 : StreamCfg{}.guard_us; }
++// Play RX: 20 on Windows at every rate. There (8812BU, USB 3) 4 us had banks end a part short within seconds of every
++// start, with 20 us a few an hour. WSDR_GUARD_US sets it, for trying.
++static int continuous_guard_us(int rate_sel, bool cu) {
++#ifdef _WIN32
++  const int g = StreamCfg{}.guard_us;
++  (void)rate_sel, (void)cu;
++#else
++  const int g = !cu && rate_sel == 1 ? 4 : StreamCfg{}.guard_us;
++#endif
++  return std::max(0, env_int("WSDR_GUARD_US", g));
++}
+ 
+ // A run's stream settings (the worker adds its own).
+ static StreamCfg stream_cfg(const RxSettings &cur, int width, const RxCaps &caps) {
+@@ -72,9 +96,10 @@ static StreamCfg stream_cfg(const RxSettings &cur, int width, const RxCaps &caps
+ #else
+   c.depth = cur.depth > 0 ? std::min(cur.depth, 1024) : caps.cu || cur.rate_sel <= 2 ? 256 : 64;
+ #endif
++  c.depth = std::clamp(env_int("WSDR_URB_DEPTH", c.depth), 1, 4096); // (Play RX: for trying)
+   c.la.igi = cur.agc ? -1 : Receiver::igi_for(cur.gain_db, caps.cu);
+   c.la.no_cca = !cur.agc;
+-  c.la.dfir = caps.cu ? 0 : Receiver::dfir_for(width, cur.rate_sel, cur.agc); // (8822C: 0, devourer's follows the width)
++  c.la.dfir = caps.cu ? 0 : cur.filter20 ? Receiver::dfir_for(width, cur.rate_sel, cur.agc) : width; // (8822C: 0, devourer's follows the width)
+   if (!caps.cu)
+     c.la.dma_type = kDmaBothPaths8822b;
+   c.gapped = cur.rate_sel < caps.min_rate_sel;
+@@ -215,7 +240,7 @@ void Receiver::open(uint16_t pid, const RxSettings &initial, int bus, const std:
+   o.port = port;
+   o.sys_fd = sys_fd; // (Session::open then skips the USB reset)
+   o.bw = cu && !initial.allow_gapped ? 20 : width_of(initial, cu); // 8812CU at 40 MS/s only gapped
+-  const int centre = channel_for(initial.freq, o.bw);
++  const int centre = channel_for(initial.tune_to(), o.bw);
+   const Primary p = primary_for(centre, o.bw);
+   o.channel = p.channel;
+   o.offset = p.offset;
+@@ -329,9 +354,9 @@ void Receiver::set(const RxSettings &s) {
+     const auto hw = [&](const RxSettings &x) {
+       const int w = width_of(x, _caps.cu);
+       // (a gain the running stream follows by itself is no hardware change)
+-      return std::make_tuple(channel_for(x.freq, w), w, x.rate_sel, x.agc,
++      return std::make_tuple(channel_for(x.tune_to(), w), w, x.rate_sel, x.agc,
+                              x.agc || live_gain(x, !_sweep.empty()) ? 0 : igi_for(x.gain_db, _caps.cu),
+-                             x.depth);
++                             x.depth, x.filter20);
+     };
+     const bool same_hw = hw(n) == hw(_set);
+     _set = n;
+@@ -344,6 +369,11 @@ void Receiver::set(const RxSettings &s) {
+   _restart = true;
+ }
+ 
++void Receiver::reprogram() { // Play RX
++  _retune = true;
++  _restart = true;
++}
++
+ RxSettings Receiver::settings() const {
+   std::lock_guard<std::mutex> l(_m);
+   return _set;
+@@ -434,7 +464,6 @@ void Receiver::worker() {
+   bool after_fault = false; // the last run ended on a fault and was not followed by a re-open or a failed retune
+   uint32_t fault_cfg = 0;    // the settings generation of the run that faulted
+   unsigned short_depth = 0; // the last shortfall of posted transfers reported
+-  bool stall_seen = false;  // a run of this worker met the RX-DMA stall (StreamCfg::rxdma_pulse_us, below)
+   while (_active) {
+     // Let a burst of setter calls settle before restarting.
+     for (;;) {
+@@ -471,6 +500,7 @@ void Receiver::worker() {
+         }
+         step = static_cast<int>(_sweep_step % _sweep.size());
+         cur.freq = _sweep[step];
++        cur.centre = 0;
+         pass = _sweep_pass;
+         sweep_id = _sweep_id;
+         dwell_s = _dwell_s;
+@@ -484,11 +514,11 @@ void Receiver::worker() {
+       _st.pass = pass;
+     }
+     const int width = width_of(cur, _caps.cu);
+-    const int ch = channel_for(cur.freq, width);
++    const int ch = channel_for(cur.tune_to(), width);
+     const double fs = rate_of(cur.rate_sel);
+     const double centre = centre_of(ch);
+     try {
+-      if (ch != _hw_channel || width != _hw_width) {
++      if (_retune.exchange(false) || ch != _hw_channel || width != _hw_width) {
+         const Primary p = primary_for(ch, width);
+         if (step >= 0 && !_caps.cu) // a sweep step on the 8822B: FastRetune where it applies
+           _s->hop(p.channel, width, p.offset);
+@@ -538,7 +568,7 @@ void Receiver::worker() {
+     // - the link's shipping time (USB 2: what open() measured, + kShipMargin for a continuous run; USB 3:
+     // kShipUsb3Us, already the slowest of continuous runs), at least 5 us. Without the
+     // link's time (an unmeasured USB 2 link) it ships every bank, as before.
+-    if (const double ship = _caps.superspeed ? kShipUsb3Us : _caps.ship_us * kShipMargin; ship > 0)
++    if (const double ship = _caps.superspeed ? kShipUsb3Us : _caps.ship_us * kShipMargin; ship > 0 && usb3_recovery() && env_int("WSDR_SKIP", 1))
+       c.skip_late_us = std::max(5.0, Stream8822b::kBankSamples / fs * 1e6 - c.guard_us - ship);
+     // The onboard program frees the RX-DMA stall inside the bank, with no restart, once this host has shown it.
+     // Not from the start: on a host that does not stall, the pulse can only fall on a packet that is merely slow,
+@@ -546,7 +576,9 @@ void Receiver::worker() {
+     // 3 runs of 4 had restarts, one failing start after start; with the pulse once a run had met the stall, it ran
+     // again 0.3 and 1.8 s after its two). The first stall costs the restart it costs now. It stays on across sweep
+     // steps and in-place re-opens.
+-    c.rxdma_pulse_us = stall_seen && !_caps.cu && _caps.superspeed ? kRxdmaPulseUs : 0;
++    // Play RX: seen by any Receiver of the process, and only with usb3_recovery(). WSDR_WEDGE_US sets it from the start.
++    c.rxdma_pulse_us = g_stall_seen && usb3_recovery() && !_caps.cu && _caps.superspeed ? kRxdmaPulseUs : 0;
++    c.rxdma_pulse_us = static_cast<unsigned>(std::max(0, env_int("WSDR_WEDGE_US", static_cast<int>(c.rxdma_pulse_us))));
+     c.on_drop = [&](uint32_t, const std::string &) {
+       std::lock_guard<std::mutex> l(_m);
+       _st.drops++;
+@@ -643,8 +675,7 @@ void Receiver::worker() {
+       std::fprintf(stderr, "receiver: usbfs memory ran short, %u of %d bulk-IN transfers posted (usbcore.usbfs_memory_mb)\n",
+                    ss.depth, c.depth);
+     }
+-    if (ss.stalls && !stall_seen && !_caps.cu && _caps.superspeed) {
+-      stall_seen = true;
++    if (ss.stalls && !_caps.cu && _caps.superspeed && !g_stall_seen.exchange(true)) {
+       std::fprintf(stderr, "receiver: RX-DMA stall; from the next start the chip frees it itself (an RX DMA pulse "
+                            "after %u us)\n", kRxdmaPulseUs);
+     }
+@@ -691,7 +722,7 @@ void Receiver::worker() {
+     // reload + LA configure alone never brought it back. The stream's start retry cycles RXDMA_EN, which
+     // does (0 re-opens in 5 min at 40 MS/s, 13 stalls); a full bring-up stays the fallback: the 2nd and
+     // 4th consecutive fault re-open the adapter in place (not with a granted fd: it cannot be re-opened).
+-    if ((consecutive_faults == 2 || consecutive_faults == 4) && _oo.sys_fd < 0) {
++    if ((consecutive_faults == 2 || consecutive_faults == 4) && _oo.sys_fd < 0 && _reopen_in_place) {
+       std::fprintf(stderr, "receiver: %d stream faults in a row, re-opening the adapter (%s)\n",
+                    consecutive_faults, ss.error.c_str());
+       set_state(RxState::Opening);
+diff --git a/src/receiver.h b/src/receiver.h
+index f8deb7fae7472b5b69af0f9d9a707307c7a70bae..cc9cefe029a6f66d4485a7500ad8280c419b5522 100644
+--- a/src/receiver.h
++++ b/src/receiver.h
+@@ -40,6 +40,12 @@ namespace wsdr {
+ 
+ struct RxSettings {
+   double freq = 5180e6; // requested centre
++  // Play RX: where to put the hardware centre instead (the channel nearest it); 0: nearest freq. BankMeta::shift_hz is
++  // still freq - centre. Analog FM video must not sit on the chip's DC point (its DC filter eats it).
++  double centre = 0;
++  bool filter20 = true; // Play RX: false leaves the 20 MHz receive filter (dfir_for) out where the channel is wider
++                        // than the rate carries, for comparing: the band then folds
++  double tune_to() const { return centre > 0 ? centre : freq; }
+   int rate_sel = 5;     // fs = 80 MHz >> rate_sel: 5 = 2.5, 4 = 5, 3 = 10, 2 = 20, 1 = 40 MS/s; 0 = 80 MS/s
+                         // (8812BU, gapped only: 80 MHz width + vendor BW80 RX DFIR, ~77 MHz at -6 dB)
+   bool wide = true;     // at 40 MS/s: 40 MHz channel width (8812BU: + vendor BW40 RX DFIR; 8822C: devourer's
+@@ -76,6 +82,12 @@ struct RxCaps {
+   double gain_max = 0, gain_step = 1;
+ };
+ 
++// Play RX: USB 3 recovery, process-wide, read at each stream start (default on): the onboard program frees the RX-DMA
++// stall itself once this process has met one (StreamCfg::rxdma_pulse_us) and skips banks it is too late for
++// (StreamCfg::skip_late_us). Any thread.
++void set_usb3_recovery(bool on);
++bool usb3_recovery();
++
+ enum class RxState { Closed, Opening, Starting, Streaming, Lost, Error };
+ const char *rx_state_name(RxState s);
+ // Why the Receiver stopped for good (RxStatus::gave_up; None while it keeps trying):
+@@ -235,6 +247,12 @@ public:
+   // applies it while it runs, about 6 banks later (1.2 ms at 40 MS/s), and gen / cfg stay as they are
+   // (BankMeta::igi tells which banks have it).
+   void set(const RxSettings &s);
++  // Play RX: the radio set up again at once with the settings it has: the channel tuned afresh and the stream restarted.
++  // For an RX path gone deaf mid-stream, which a stream restart alone (it leaves the channel alone) does not cure.
++  void reprogram();
++  // Play RX: false: stream faults in a row end the worker (StreamFailing) with no in-place re-open between them. For
++  // an owner that opens the adapter again itself. Before start().
++  void set_reopen_in_place(bool on) { _reopen_in_place = on; }
+   RxSettings settings() const;
+   RxStatus status() const;
+   // Sweep: step through the hardware centres (Hz), one stream run of dwell_s per step, wrapping
+@@ -268,9 +286,13 @@ public:
+       return cu || !s.narrow ? 20 : s.rate_sel == 3 ? 10 : 5;
+     if (!s.wide)
+       return 20;
++    // Play RX: at 20 MS/s the 40 MHz channel only with the chip AGC (CCA on), whose frozen LA runs it avoids. At fixed
++    // gain CCA is off and there are none, and the 20 MHz channel keeps the band beside it out ahead of the filter.
++    if (s.rate_sel == 2 && !cu && !s.agc)
++      return 20;
+     // 8812BU at 20 MS/s: 40 MHz too, but not at the ends of 5 GHz, where the 40 MHz centres stop 10 MHz
+     // short (18/231 against 16/233) and would leave the frequency at or past fs/2
+-    return s.rate_sel == 1 || (!cu && channel_for(s.freq, 40) == channel_for(s.freq, 20)) ? 40 : 20;
++    return s.rate_sel == 1 || (!cu && channel_for(s.tune_to(), 40) == channel_for(s.tune_to(), 20)) ? 40 : 20;
+   }
+   int lowest_rate_sel(const RxSettings &s) const {
+     return s.allow_gapped ? std::min(_caps.min_rate_sel, _caps.gapped_min_rate_sel) : _caps.min_rate_sel;
+@@ -282,7 +304,7 @@ public:
+     return s;
+   }
+   // The hardware centre (Hz) for these settings; freq - centre_for is BankMeta::shift_hz.
+-  static double centre_for(const RxSettings &s, bool cu) { return centre_of(channel_for(s.freq, width_of(s, cu))); }
++  static double centre_for(const RxSettings &s, bool cu) { return centre_of(channel_for(s.tune_to(), width_of(s, cu))); }
+   // freq lies inside the captured band, centre_for +- fs/2 (outside: another frequency's signal, shifted).
+   static bool in_reach(const RxSettings &s, bool cu) {
+     return std::abs(s.freq - centre_for(s, cu)) <= rate_of(s.rate_sel) / 2 + 1;
+@@ -343,6 +365,8 @@ private:
+   uint32_t _sweep_pass = 0, _sweep_id = 0; // _sweep_id: bumped by every sweep() call
+   BankSink _sink;
+   std::atomic<bool> _active{false}, _restart{false}, _open{false};
++  std::atomic<bool> _retune{false}; // Play RX: reprogram()
++  bool _reopen_in_place = true;     // Play RX: set_reopen_in_place()
+   std::atomic<int> _live_igi{0}; // IGI of _set.gain_db, for the running stream
+   std::atomic<unsigned> _gain_retries{0}; // StreamCfg::gain_retries (RxStatus::gain_retries)
+   std::thread _worker;
+diff --git a/src/session.cpp b/src/session.cpp
+index 81d8a5afabfe9e209b58af04c0a5bd10a9f251d7..79b78ae453020c7124cecb54b937ce2e110dc9ee 100644
+--- a/src/session.cpp
++++ b/src/session.cpp
+@@ -2,6 +2,7 @@
+ #include "session.h"
+ 
+ #include <cstdio>
++#include <cstdlib>
+ #include <stdexcept>
+ 
+ #include "UsbOpen.h"
+@@ -135,6 +136,15 @@ void Session::open(const OpenOpts &o) {
+   // users own bulk-IN and want fixed gain. The switch (tuning.j3_runtime_thread, OpenIPC/devourer#498)
+   // is required: the pinned devourer (external/devourer) has it, and a build without it must fail.
+   cfg.tuning.j3_runtime_thread = false;
++  // Play RX: the 8812BU's PHY tables go to the chip in batches its firmware replays, instead of one USB control transfer
++  // a write, which costs ~1-2 ms apiece under WinUSB (bring-up 47 s -> 11 s, same IQK result and noise floor; devourer
++  // applies the tables directly if it fails). On by default on Windows only: Linux / macOS bring up in ~3-5 s anyway.
++  // WSDR_FW_TABLE_OFLD overrides: 0 off, 1 BB + AGC tables, 3 the RF tables too.
++#ifdef _WIN32
++  cfg.tuning.fw_table_offload = 3;
++#endif
++  if (const char *e = std::getenv("WSDR_FW_TABLE_OFLD"))
++    cfg.tuning.fw_table_offload = std::atoi(e);
+   WiFiDriver driver(_log);
+   auto dev = driver.CreateRadio(h, ctx, lock, cfg);
+   if (!dev)
