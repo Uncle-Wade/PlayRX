@@ -19,6 +19,8 @@
 #ifdef _WIN32
 #include <windows.h>
 
+#include <mutex>
+
 namespace arx::power {
 namespace detail {
 struct ThrottlingState {  // PROCESS_POWER_THROTTLING_STATE / THREAD_POWER_THROTTLING_STATE
@@ -47,6 +49,35 @@ template <class F> inline F k32(const char *name) {
   return reinterpret_cast<F>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), name)));
 }
 }  // namespace detail
+
+namespace detail {
+// The process taken out of power throttling (execution speed, and the 1 ms timer ticks timeBeginPeriod asks for, which
+// Windows ignores for a throttled process) while anyone holds it: the keep-awake while video is on, and an adapter's
+// bring-up (Unthrottled). Counted, so one letting go does not take it from the other.
+inline void hold_unthrottled(int delta) {
+  static std::mutex m;
+  static int n = 0;
+  static const auto info = k32<SetInfo>("SetProcessInformation");
+  std::lock_guard<std::mutex> l(m);
+  const bool before = n > 0;
+  n = n + delta < 0 ? 0 : n + delta;
+  if (info && before != (n > 0)) {
+    ThrottlingState s{1, (n > 0) ? kExecutionSpeed | kIgnoreTimerResolution : 0, 0};
+    info(GetCurrentProcess(), kProcessPowerThrottling, &s, sizeof s);
+  }
+}
+}  // namespace detail
+
+// While it lives: the process is not power throttled. For an adapter's bring-up (main.cpp start_open): it waits a few
+// hundred microseconds thousands of times, so it needs the 1 ms ticks, and a reopen after the adapter was lost or the
+// PC woke runs with no signal acquired (so no keep_awake), often on battery with the window in the background: Windows
+// then ignored the timer request and the open took 8-11 s (Play RX 0.9.5.3 log: 2.4 s at start, 8.4-10.7 s after wake).
+struct Unthrottled {
+  Unthrottled() { detail::hold_unthrottled(1); }
+  ~Unthrottled() { detail::hold_unthrottled(-1); }
+  Unthrottled(const Unthrottled &) = delete;
+  Unthrottled &operator=(const Unthrottled &) = delete;
+};
 
 // The calling thread: never throttled.
 inline void high_qos_thread() {
@@ -80,15 +111,14 @@ inline void keep_awake(bool on) {
   }
   // (as well: the older way, held by the calling thread)
   SetThreadExecutionState(on ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED : ES_CONTINUOUS);
-  static const auto info = detail::k32<detail::SetInfo>("SetProcessInformation");
-  if (info) {
-    detail::ThrottlingState s{1, on ? detail::kExecutionSpeed | detail::kIgnoreTimerResolution : 0, 0};
-    info(GetCurrentProcess(), detail::kProcessPowerThrottling, &s, sizeof s);
-  }
+  detail::hold_unthrottled(on ? 1 : -1);  // (counted with the adapter bring-ups: Unthrottled)
 }
 }  // namespace arx::power
 #else
 namespace arx::power {
+struct Unthrottled {
+  Unthrottled() {}
+};
 inline void high_qos_thread() {}
 // While on: no sleep, no screen off. Call from one thread (the app's tick), as often as liked: only a change does
 // anything. (Linux: keep_awake_linux.cpp; macOS: mac_window.mm)

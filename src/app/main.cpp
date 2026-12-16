@@ -1634,6 +1634,7 @@ void start_open(Rx &rx, const arx::AdapterInfo &a, kp::FrameSink sink, int which
   const int bus = a.bus;
   const std::string port = a.port;
   rx.opener = std::thread([&rx, bus, port, which] {
+    arx::power::Unthrottled unthrottled;  // (Windows: 1 ms timer ticks honoured for the bring-up, even after a wake)
 #ifdef _WIN32
     // Windows ends a sleep at its next timer tick, 15.6 ms by default, and the adapter's bring-up waits a few hundred
     // microseconds thousands of times (each firmware table batch: 20 polls of the H2C queue, ~0.25 s a batch at
