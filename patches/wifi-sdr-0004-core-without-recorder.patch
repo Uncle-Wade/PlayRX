@@ -1,0 +1,18 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e1a19b1d3ca590aefd06c2fb51a55825a267ed0a..fe0c368ba6c3808b13a3becfbd518b8cf2ff9b75 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -62,8 +62,11 @@ endif()
+ 
+ # ---- the receive core: both chips (8822B and 8822C streamers), consumed by the tools and by apps ----
+ add_library(wsdrcore STATIC src/rtlreg.cpp src/session.cpp src/la88xx.cpp src/cpu88xx.cpp src/c2h88xx.cpp
+-            src/stream88xx.cpp src/cpu8822c.cpp src/stream_cu.cpp src/receiver.cpp src/usbmode.cpp src/recording.cpp
+-            src/vtx.cpp src/ntsc_compose.cpp)
++            src/stream88xx.cpp src/cpu8822c.cpp src/stream_cu.cpp src/receiver.cpp src/usbmode.cpp)
++# Play RX: the recorder (Linux only: sync_file_range, O_DIRECTORY) and the video transmitter are the tools' alone
++if(PROJECT_IS_TOP_LEVEL)
++  target_sources(wsdrcore PRIVATE src/recording.cpp src/vtx.cpp src/ntsc_compose.cpp)
++endif()
+ target_include_directories(wsdrcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src ${DEVOURER_DIR}/examples/common
+                            ${WSDR_FW_OUT})
+ target_link_libraries(wsdrcore PUBLIC devourer)

@@ -54,10 +54,11 @@ keep_changes() {
   git -C "$1" diff --ignore-submodules=all > "$f" 2>/dev/null && echo "   $(basename "$1"): what was in place is kept in $f"
 }
 
-# patched DIR SUB PREFIX: DIR/SUB is its commit's with patches/PREFIX-*.patch on, exactly. Files already so are not
+# patched DIR PREFIX SUB...: DIR/SUB (files or folders) are its commit's with patches/PREFIX-*.patch on, exactly. Files already so are not
 # touched (nothing is built again for them).
 patched() {
-  local d=$1 sub=$2 pre=$3 idx p bad
+  local d=$1 pre=$2 idx p bad
+  shift 2
   # Unix line ends whatever git is set to: libusb's autotools and the patches want them
   git -C "$d" config core.autocrlf false
   git -C "$d" config core.safecrlf false
@@ -69,12 +70,12 @@ patched() {
     tr -d '\r' < "$p" | git -C "$d" apply --cached - || die "$(basename "$p") does not apply to $d"
   done
   git -C "$d" update-index -q --refresh >/dev/null 2>&1
-  bad=$( { git -C "$d" ls-files -m -- "$sub"; git -C "$d" ls-files -o --exclude-standard -- "$sub"; } | sort -u | wc -l)
+  bad=$( { git -C "$d" ls-files -m -- "$@"; git -C "$d" ls-files -o --exclude-standard -- "$@"; } | sort -u | wc -l)
   if [ "$bad" -gt 0 ]; then
     # something other than upstream's own files there (older patches, a change made by hand): kept first
     ( unset GIT_INDEX_FILE; keep_changes "$d" )
-    git -C "$d" ls-files -o --exclude-standard -z -- "$sub" | (cd "$d" && xargs -0 rm -f --)
-    git -C "$d" ls-files -m -z -- "$sub" | git -C "$d" checkout-index -f -z --stdin || die "writing $d/$sub"
+    git -C "$d" ls-files -o --exclude-standard -z -- "$@" | (cd "$d" && xargs -0 rm -f --)
+    git -C "$d" ls-files -m -z -- "$@" | git -C "$d" checkout-index -f -z --stdin || die "writing $d"
     for p in "$ROOT"/patches/"$pre"-*.patch; do [ -f "$p" ] && echo "   $(basename "$p")"; done
   else
     echo "   $(basename "$d") and its patches: in place"
@@ -87,7 +88,7 @@ submodule . "$K"
 submodule "$K" third_party/wifi-sdr
 submodule "$K" third_party/libusb
 submodule "$K/third_party/wifi-sdr" external/devourer
-patched "$K" native kepyur
-patched "$K/third_party/wifi-sdr" src wifi-sdr
-patched "$K/third_party/wifi-sdr/external/devourer" src devourer
+patched "$K" kepyur native
+patched "$K/third_party/wifi-sdr" wifi-sdr src CMakeLists.txt
+patched "$K/third_party/wifi-sdr/external/devourer" devourer src
 patched "$K/third_party/libusb" libusb libusb
