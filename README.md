@@ -238,6 +238,8 @@ cmake -S . -B build -G Ninja       # (Windows: after scripts/setup-msys2.sh and 
 cmake --build build
 ```
 
+`-DPLAYRX_HDZERO=OFF` on the first `cmake` line makes an analog-only Play RX.
+
 `scripts/prepare-source.sh` is safe to run again (after a `git pull` it moves kepyur to the new commit and puts the
 patches on again). Each release also has `playrx-source-<version>.tar.gz` (`scripts/make-source.sh`): the same
 source with all of it in place, which builds without git.

@@ -489,6 +489,11 @@ constexpr const char *kProduct = "Play League";
 #define ARX_VERSION "dev"
 #endif
 constexpr const char *kVersion = ARX_VERSION;
+#ifdef PLAYRX_NO_HDZERO  // cmake -DPLAYRX_HDZERO=OFF: analog only
+constexpr bool kHasHdzero = false;
+#else
+constexpr bool kHasHdzero = true;
+#endif
 // A radio being opened on a worker thread (open() blocks ~5 s for chip bring-up).
 struct Rx {
   std::unique_ptr<kp::Radio> radio;
@@ -1171,7 +1176,7 @@ void load_pilots() {
     g_pin[n] = col.size() >= 15 ? col[14] : "";
     g_vsrc[n] = col.size() >= 16 ? col[15] : "";
     g_ext[n] = !g_vsrc[n].empty();
-    s->kind = col.size() >= 17 && col[16] == "hdzero" ? kp::Kind::Hdz : kp::Kind::Analog;
+    s->kind = kHasHdzero && col.size() >= 17 && col[16] == "hdzero" ? kp::Kind::Hdz : kp::Kind::Analog;
     g_shape[n] = col.size() >= 18 ? std::clamp(std::atoi(col[17].c_str()), 0, 2) : 0;
     s->cfg_seen = s->cfg_saved = g_timing.config_version(n);
     g_app.slots[n] = std::move(s);
@@ -2255,6 +2260,7 @@ double hdz_channel_mhz(double mhz) {
 bool set_slot_kind(int n, kp::Kind k) {
   Slot *s = n >= 1 && n <= kMaxSlots ? g_app.slots[n].get() : nullptr;
   if (!s) return false;
+  if (!kHasHdzero) k = kp::Kind::Analog;
   bool changed = s->kind != k;
   s->kind = k;
   if (k == kp::Kind::Hdz) {
@@ -2581,7 +2587,7 @@ std::string usb_check_json() {
 std::string state_json() {
   std::ostringstream o;
   o << "{\"edition\":" << q(kRx ? "rx" : "league") << ",\"product\":" << q(kProduct)
-    << ",\"version\":" << q(kVersion)
+    << ",\"version\":" << q(kVersion) << ",\"hdzero\":" << (kHasHdzero ? "true" : "false")
 #ifdef _WIN32
     << ",\"platform\":\"windows\""
 #elif defined(__APPLE__)
