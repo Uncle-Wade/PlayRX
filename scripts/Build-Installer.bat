@@ -1,5 +1,6 @@
 @echo off
-rem Builds the Windows installer from this repository as it is: dist\PlayRX-Setup-<version>.exe (also a quick build
+rem Builds the Windows installer from this repository as it is: dist\PlayRX-Setup-<version>.exe, and beside it the
+rem source package for the same release, dist\playrx-source-<version>.tar.gz (also a quick build
 rem into run\, as Rebuild-PlayRX.bat). The installer sets up the adapters' WinUSB driver too; the tool for that
 rem (libwdi's wdi-simple) is built the first time (scripts\build-libwdi.sh). Then it offers to install it here.
 rem   Build-Installer.bat            build it, then ask whether to install it on this PC
@@ -24,6 +25,7 @@ if not defined SETUP (
 )
 echo.
 echo The installer: %SETUP%
+for %%f in (dist\playrx-source-*.tar.gz) do echo The source package: %%~ff
 if /i "%~1"=="/install" goto install
 choice /c YN /m "Install it on this PC now"
 if errorlevel 2 goto end

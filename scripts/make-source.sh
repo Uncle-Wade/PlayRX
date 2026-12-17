@@ -20,5 +20,11 @@ mkdir -p "$W/$NAME/third_party"
 tar -C "$ROOT/third_party" --exclude=.git --exclude='kepyur/android' --exclude='*/build' --exclude='*.cs16' -cf - kepyur |
   tar -C "$W/$NAME/third_party" -xf -
 mkdir -p "$ROOT/dist"
+rm -f "$ROOT/dist/$NAME.tar.gz"
 tar -C "$W" -czf "$ROOT/dist/$NAME.tar.gz" "$NAME"
 echo "built $ROOT/dist/$NAME.tar.gz ($(du -h "$ROOT/dist/$NAME.tar.gz" | cut -f1))"
+changed=$(git -C "$ROOT" status --porcelain --ignore-submodules=dirty)
+if [ -n "$changed" ]; then
+  echo "WARNING: these changes are not committed, so they are NOT in the source package. For a release: commit, then build again"
+  echo "$changed"
+fi

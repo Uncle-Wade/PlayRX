@@ -4,7 +4,7 @@
 #   Build-PlayRX.bat      the first build (and now and then): MSYS2 updated, then everything
 #   Rebuild-PlayRX.bat    --quick: after changing the code, only what changed is compiled
 #   Update-PlayRX.bat     the latest from GitHub (git pull), then --quick
-#   Build-Installer.bat   --quick --installer: also dist\PlayRX-Setup-<version>.exe
+#   Build-Installer.bat   --quick --installer: also dist\PlayRX-Setup-<version>.exe and dist\playrx-source-<version>.tar.gz
 # Result: run\PlayRX.exe at the top of the repository, with all it needs beside it (PlayRX_sim.exe, gen_testsignal.exe,
 # the web UI, the DLLs). run\, build\ and dist\ are made here and never committed (.gitignore). Steps:
 #  1. the toolchain (scripts/setup-msys2.sh; --quick skips it once there is a build)
@@ -14,7 +14,8 @@
 #  4. cmake + ninja, then Play RX's tests (the quick ones; scripts\test\Run-Tests.bat runs them all). A build whose
 #     tests fail stops here and run\ is left as it was.
 #  5. run\: a Play RX (or its simulator) running from there is closed first (asked, then made to after 5 s)
-#  6. --installer: the WinUSB driver tool for it (scripts/build-libwdi.sh, once) and the installer (scripts/package.sh)
+#  6. --installer: the WinUSB driver tool for it (scripts/build-libwdi.sh, once), the installer (scripts/package.sh) and
+#     the source package that goes with it in a release (scripts/make-source.sh)
 set -euo pipefail
 QUICK=0
 INSTALLER=0
@@ -89,4 +90,13 @@ if [ $INSTALLER = 1 ]; then
   rm -f dist/PlayRX-Setup-*.exe
   scripts/package.sh || die "the installer (above)"
   echo "INSTALLER OK: $(cygpath -w "$(ls dist/PlayRX-Setup-*.exe)")"
+
+  step "source package"
+  rm -f dist/playrx-source-*.tar.gz
+  if scripts/make-source.sh; then
+    echo "SOURCE OK: $(cygpath -w "$(ls dist/playrx-source-*.tar.gz)")"
+  else
+    rm -f dist/playrx-source-*.tar.gz
+    echo "WARNING: no source package (above). The installer is fine; a release needs both"
+  fi
 fi

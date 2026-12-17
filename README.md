@@ -215,7 +215,7 @@ Then, all in `scripts\` (each closes a Play RX running from `run\` first; log: `
 |---|---|
 | `Rebuild-PlayRX.bat` | After you changed the code: only what changed is compiled, the tests run, `run\` updated (about a minute) |
 | `Update-PlayRX.bat` | The latest from GitHub (`git pull`), then as Rebuild. If Play RX is installed on the PC too, it offers to update that one as well. Your own changes are kept; if they clash with the update it stops before changing anything |
-| `Build-Installer.bat` | `dist\PlayRX-Setup-<version>.exe`, then offers to install it (Windows asks for permission). The installer sets up the adapters' WinUSB driver; the tool for that ([libwdi](https://github.com/pbatard/libwdi)'s wdi-simple, with Microsoft's WDK 8 redistributable) is fetched and built the first time |
+| `Build-Installer.bat` | `dist\PlayRX-Setup-<version>.exe` and the source package that goes with it (`dist\playrx-source-<version>.tar.gz`), then offers to install it (Windows asks for permission). The installer sets up the adapters' WinUSB driver; the tool for that ([libwdi](https://github.com/pbatard/libwdi)'s wdi-simple, with Microsoft's WDK 8 redistributable) is fetched and built the first time |
 | `Build-PlayRX.bat` | Now and then: updates MSYS2 and its packages, then builds as the first time |
 
 The adapters need the WinUSB driver for `run\PlayRX.exe` too: install Play RX once (Build-Installer.bat, or a
@@ -295,8 +295,8 @@ one on every build):
   `fw/prebuilt-fw`; a build stops if they are not of wifi-sdr's source as it is, and `scripts/build-fw.sh` makes them
   again. To assemble them in the build instead: `scripts/setup-msys2.sh --mipsel`, then
   `cmake -S . -B build -G Ninja -DARX_ASSEMBLE_FW=ON -DMIPS_AS=/opt/mipsel/bin/mipsel-linux-gnu-as -DMIPS_LD=/opt/mipsel/bin/mipsel-linux-gnu-ld -DMIPS_OBJCOPY=/opt/mipsel/bin/mipsel-linux-gnu-objcopy`.
-- **A release:** bump `VERSION`; `scripts\Build-Installer.bat` (Windows), `scripts/build-mac.sh` (macOS) and
-  `scripts/make-source.sh` (the source package) put their files in `dist/`.
+- **A release:** bump `VERSION` and commit; `scripts\Build-Installer.bat` (Windows: the installer and the source package),
+  `scripts/build-mac.sh` (macOS) and `scripts/make-source.sh` (the source package alone) put their files in `dist/`.
 
 ## Licence
 

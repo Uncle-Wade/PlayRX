@@ -11,7 +11,7 @@ Everything that builds, installs, updates and tests Play RX, from a clone of thi
 | `Build-PlayRX.bat` | Windows | The first build, and now and then: MSYS2 updated, then `build-windows.sh` → `run\PlayRX.exe` |
 | `Rebuild-PlayRX.bat` | Windows | After changing the code: `build-windows.sh --quick` (only what changed) → `run\` |
 | `Update-PlayRX.bat` | Windows | `git pull`, then as Rebuild; offers to update an installed Play RX too |
-| `Build-Installer.bat` | Windows | `build-windows.sh --quick --installer` → `dist\PlayRX-Setup-<version>.exe`, then offers to install it (`/install`: without asking) |
+| `Build-Installer.bat` | Windows | `build-windows.sh --quick --installer` → `dist\PlayRX-Setup-<version>.exe` and `dist\playrx-source-<version>.tar.gz`, then offers to install it (`/install`: without asking) |
 | `build-windows.sh` | Windows (MSYS2 UCRT64) | The Windows build the .bat files run: toolchain, source, libusb, cmake + ninja, tests, `run\`; `--installer` |
 | `setup-msys2.sh` | Windows | The MSYS2 packages the build needs (`--mipsel`: also binutils to assemble the adapter's on-chip programs) |
 | `build-libusb.sh` | Windows | libusb with WinUSB RAW_IO (for 40 MS/s) into `/opt/arx-libusb`, when its source changed |
@@ -21,7 +21,7 @@ Everything that builds, installs, updates and tests Play RX, from a clone of thi
 | `uninstall-linux.sh` | Linux | Removes it again (installed as `/opt/play-rx/uninstall.sh`) |
 | `build-mac.sh` | macOS | Homebrew packages, build, `dist/PlayRX-<version>-mac.dmg`; `--install`, `--sim` |
 | `prepare-source.sh` | all | kepyur at the commit this repository records with `patches/`, and the radio libraries (wifi-sdr, devourer, libusb) with Play RX's patches; every build script runs it first, safe to run again |
-| `make-source.sh` | all | A release's source package, `dist/playrx-source-<version>.tar.gz` (builds without git) |
+| `make-source.sh` | all | A release's source package, `dist/playrx-source-<version>.tar.gz` (builds without git), of what is committed; `Build-Installer.bat` runs it |
 | `build-fw.sh` | Linux, MSYS2 | The adapter's on-chip programs, `fw/prebuilt-fw`, from wifi-sdr's source (after moving wifi-sdr; needs mipsel binutils) |
 
 ## test/
