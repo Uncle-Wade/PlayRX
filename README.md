@@ -69,8 +69,11 @@ Since 0.9.5 and before:
 The kepyur changes are in [patches/](patches/README.md).
 
 > **Status: experimental.** It works on the hardware it was developed with (TP-Link Archer T4U v3 and Cudy
-> AC1300 adapters on USB 3); other PCs and adapters may behave differently. Not affiliated with Realtek, TP-Link,
-> Cudy, Apple, OBS or FPV Trackside.
+> AC1300 adapters on USB 3); other PCs and adapters may behave differently.
+
+> **Not affiliated.** Play RX is an independent open source project. It is not affiliated with, sponsored by or endorsed by
+> HDZero, Divimath, Realtek, TP-Link, Cudy, Apple, OBS or FPV Trackside. Product names are trademarks of their owners and
+> are used only to say what Play RX works with.
 
 ## Install
 
@@ -114,6 +117,16 @@ The kepyur changes are in [patches/](patches/README.md).
 | Webcams for other programs | ✓ | – | – |
 | USB video receivers / capture cards as feeds | ✓ | – | – |
 | DVR (recording a feed) | ✓ | – | – |
+
+## HDZero
+
+A feed can be HDZero instead of analog: **Feeds → System**. Raceband channels, 40 MS/s, one antenna. The decoder is
+[fpvDROID](https://github.com/Auburn/fpvDROID)'s, as [kepyur](https://github.com/gilankpam/kepyur) carries it.
+
+- **Unofficial.** It is not made, checked or supported by HDZero or Divimath, so please bring problems with it here, not to
+  them. For the full HDZero experience, use their goggles and receivers.
+- **Unencrypted video only.** Play RX has no support for encrypted video links.
+- **Your own video, or with the pilot's OK.** Follow the radio and privacy rules where you are.
 
 ## Hardware
 
@@ -273,6 +286,9 @@ one on every build):
 - **Contributing a fix to the radio libraries** (wifi-sdr, devourer, libusb): they are upstream's at
   the commits kepyur records, with the patches in `patches/` put on by `scripts/prepare-source.sh`
   ([patches/README.md](patches/README.md)). Add a case to `tests/stream_bench` when it changes the stream.
+- **Contributing to HDZero support:** your own work, from your own recordings or from public documentation. Nothing
+  confidential, no one else's firmware, no support for encrypted video. Code has to be under a licence that fits GPL-2.0;
+  GPL-3.0-only code (hdzero-vtx, for one) does not.
 - **The adapter's on-chip programs** (small MIPS programs that run on the adapter's own CPU) come prebuilt in
   `fw/prebuilt-fw`; a build stops if they are not of wifi-sdr's source as it is, and `scripts/build-fw.sh` makes them
   again. To assemble them in the build instead: `scripts/setup-msys2.sh --mipsel`, then
@@ -288,6 +304,8 @@ wifi-sdr and devourer, which it is built on. It comes with no warranty. Built wi
 | Component | Licence |
 |---|---|
 | [kepyur](https://github.com/gilankpam/kepyur) (decoder, radio) | GPL-2.0 |
+| [fpvDROID](https://github.com/Auburn/fpvDROID) (the analog and HDZero decoders, as kepyur carries them) | GPL-2.0 |
+| [HDZero Goggle project](https://github.com/hd-zero/hdzero-goggle) (the layout of the on-screen text rows) | MIT |
 | [wifi-sdr](https://github.com/gilankpam/wifi-sdr) (raw samples from the adapter) | GPL-2.0-only |
 | [devourer](https://github.com/OpenIPC/devourer) (userspace Realtek USB driver) | GPL-2.0 |
 | [libusb](https://libusb.info) | LGPL-2.1 |

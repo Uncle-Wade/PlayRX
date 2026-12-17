@@ -1,10 +1,9 @@
 Play RX
 =======
 
-Play RX receives analog 5.8 GHz FPV video with RTL8812BU USB Wi-Fi adapters used as
-software-defined radios, and serves each feed's video to the app window, to OBS, to FPV
-Trackside and (on Windows) as cameras for other programs. It shows live video only and
-does not record.
+Play RX receives analog and HDZero 5.8 GHz FPV video with RTL8812BU USB Wi-Fi adapters used
+as software-defined radios, and serves each feed's video to the app window, to OBS, to FPV
+Trackside and (on Windows) as cameras for other programs. On Windows it can also record a feed.
 
 Licence
 -------
@@ -21,7 +20,9 @@ release (playrx-source-<version>.tar.gz) and in the repository.
 
 Built with
 ----------
-- kepyur (analog FPV video receiver for RTL8812BU adapters) - GPL-2.0
+- kepyur (FPV video receiver for RTL8812BU adapters) - GPL-2.0
+- fpvDROID (the analog and HDZero decoders, as kepyur carries them) - GPL-2.0
+- HDZero Goggle project (the layout of the on-screen text rows) - MIT (text at the end)
 - wifi-sdr (raw sample streaming from the adapter) - GPL-2.0-only
 - devourer (userspace Realtek USB driver) - GPL-2.0 (licenses\GPL-2.0.txt)
 - libusb - LGPL-2.1 (licenses\LGPL-2.1-libusb.txt)
@@ -44,4 +45,38 @@ Settings, feeds and adapter names are kept in %APPDATA%\Play RX (Windows),
 ~/Library/Application Support/Play RX (macOS) or ~/.local/share/play-rx (Linux).
 Uninstalling leaves them in place.
 
-Not affiliated with Realtek, TP-Link, Cudy, Apple, OBS or FPV Trackside.
+Not affiliated
+--------------
+Play RX is an independent open source project. It is not affiliated with, sponsored by or
+endorsed by HDZero, Divimath, Realtek, TP-Link, Cudy, Apple, OBS or FPV Trackside. Product names
+are trademarks of their owners and are used only to say what Play RX works with. Please bring
+questions about Play RX to this project, not to those companies.
+
+Using it
+--------
+Play RX receives unencrypted video only. Watch your own video, or video its pilot is happy for
+you to watch, and follow the radio and privacy rules where you are.
+
+HDZero Goggle project (github.com/hd-zero/hdzero-goggle)
+--------------------------------------------------------
+MIT License
+
+Copyright (c) 2022 The HDZero Goggle Project
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
