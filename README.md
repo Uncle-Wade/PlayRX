@@ -8,9 +8,29 @@ Built on [kepyur](https://github.com/gilankpam/kepyur), which does the radio and
 [wifi-sdr](https://github.com/gilankpam/wifi-sdr) and [devourer](https://github.com/OpenIPC/devourer). The
 decoder is [fpvDROID](https://github.com/Auburn/fpvDROID)'s analog decoder, as kepyur carries it.
 
-This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's different here (0.9.5):
+This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's different here.
 
-- **The decoder moved to kepyur `3c9f51d`** (fpvDROID's decoder), with Play RX's picture work carried over onto it
+New in 0.9.6:
+
+- **The adapter gets out of a USB 3 stall by itself.** An RTL8812BU on USB 3 can stop sending until its receive DMA is
+  pulsed. The program on the adapter's own chip can do that, and skip blocks it is too late for, but Play RX up to 0.9.5.3
+  shipped an older copy of that program, so neither ever ran. Now it is the current one, and a build stops if it is not.
+- **No USB 3 link sleep** (wifi-sdr [#59](https://github.com/snokvist/wifi-sdr/pull/59)): the adapter no longer lets
+  the USB link doze off between packets, which could reset the port.
+- **Better colour on a weak signal:** it is averaged over lines as the signal gets noisy, instead of coming and going
+  line by line. At middling range it is a little paler for it.
+- **Lighter decoding:** about a quarter less processor time for a feed's decoder, the same picture (fpvDROID
+  [#85](https://github.com/Auburn/fpvDROID/pull/85)).
+- **HDZero:** 1080p30 and 540p90 beside 720p60, blocks received badly keep the picture before for a frame or two instead
+  of flashing, and the bottom right corner is picture. Tested with a synthetic transmitter only, not with HDZero gear yet.
+- **Faster reconnects** on Windows after the PC wakes or the adapter is replugged: 2-3 s to open it where it could take
+  8-11.
+- **Built on kepyur v0.0.3 and wifi-sdr's own main:** most of this fork's changes to the radio code are upstream now (18
+  patches became 4), and the radio libraries come from their own repositories when you build.
+
+Since 0.9.5 and before:
+
+- **The decoder is kepyur's** (fpvDROID's decoder), with Play RX's picture work carried over onto it
   (smooth lines, sparkle repair, HD / Sharp OSD, low latency lines) and **steady lines**: a line timing loop that
   settles in on a good signal, for edges that don't shimmer (always on: it costs nothing and adds no delay).
 - **fpvDROID's fixes since then:** a picture locked upside down while a VTX boots is acquired again the right way
@@ -30,9 +50,9 @@ This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's di
 - **Fewer 40 MS/s restarts on a PC that pauses** (fpvDROID [#58](https://github.com/Auburn/fpvDROID/pull/58),
   [#59](https://github.com/Auburn/fpvDROID/pull/59)): a watch at 40 MS/s on USB 3 keeps 768 USB transfers waiting
   instead of 256 (31.5 ms of samples against 10.5), so a Windows pause of 10 to 30 ms no longer runs the adapter dry
-  and restarts the stream; and the adapter sends each bank 4 µs after the ADC is done with it instead of 20, so a
-  slow USB link no longer hands over samples from two banks before. The log's status line counts those as `stale`.
-  If a PC's USB driver won't take 768 transfers, the adapter goes back to 256 by itself.
+  and restarts the stream. On Linux and macOS the adapter also sends each bank 4 µs after the ADC is done with it instead
+  of 20, so a slow USB link no longer hands over samples from two banks before (on Windows that cut banks short, so it
+  stays at 20 there). The log's status line counts those as `stale`.
 - **Blind spot repair** (fpvDROID's: the adapter's DC filter undone, and at 20 MS/s tuning on the channel) was tried
   and taken out again: on the air it did not help, and tuning on the channel with it looked worse than tuning beside
   the channel. It is kept on the `blind-spot-repair` branch. `tools/rf-lab/` has the measurements behind it and the
@@ -228,7 +248,7 @@ one on every build):
 |---|---|
 | `playrx_combine` | The two-antenna combiner |
 | `playrx_stderr_log` | `radio-log.txt`: the radio libraries' lines, stamped. On Windows for real (every way they write, and a burst of 2000 lines); elsewhere the line splitting |
-| `playrx_stream_bench` | The 8812BU stream's bank loop (wifi-sdr with Play RX's patches) against a fake chip: late, lost, short and overwritten banks, the chip's skips, refused and timed-out gain transfers, at 20 and 40 MS/s |
+| `playrx_stream_bench` | The 8812BU stream's bank loop (wifi-sdr with Play RX's patches) against a fake chip: late, lost, short and overwritten banks, the chip's skips, the USB 3 stall and packets the chip freed from it, refused and timed-out gain transfers, at 20 and 40 MS/s |
 | `playrx_watchdog` | Windows, about 20 s ("slow"): copies of a test program crash, freeze and throw, and each must be started again with the right reason and arguments; one running fine must be left alone, and one past the restart budget must not come back |
 
 ### Developing
