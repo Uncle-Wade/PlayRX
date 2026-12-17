@@ -13,11 +13,15 @@ bash "$ROOT/scripts/prepare-source.sh"
 W=$(mktemp -d)
 trap 'rm -rf "$W"' EXIT
 mkdir -p "$W/$NAME"
-# everything git tracks here, then kepyur as checked out (patched), without git data, builds or the Android app
+# everything git tracks here, then kepyur as checked out (patched), without git data, builds, and what Play RX is not
+# built from: kepyur's Android and web apps, wifi-sdr's test captures, notes and lab tools, devourer's documentation
+WS=kepyur/third_party/wifi-sdr
+leave_out=(kepyur/android kepyur/web "$WS"/{evidence,tx_research,notes,coord,lab,tools,web}
+  "$WS"/{FINDINGS,HANDOVER,HUMAN-INVESTIGATION,LOG,NEEDS,REPORT,STATUS}.md "$WS"/external/devourer/docs)
 git -C "$ROOT" archive --format=tar HEAD | tar -C "$W/$NAME" -xf -
 rm -rf "$W/$NAME/third_party/kepyur"
 mkdir -p "$W/$NAME/third_party"
-tar -C "$ROOT/third_party" --exclude=.git --exclude='kepyur/android' --exclude='*/build' --exclude='*.cs16' -cf - kepyur |
+tar -C "$ROOT/third_party" --exclude=.git "${leave_out[@]/#/--exclude=}" --exclude='*/build' --exclude='*.cs16' -cf - kepyur |
   tar -C "$W/$NAME/third_party" -xf -
 mkdir -p "$ROOT/dist"
 rm -f "$ROOT/dist/$NAME.tar.gz"

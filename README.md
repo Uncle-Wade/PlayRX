@@ -242,7 +242,8 @@ cmake --build build
 
 `scripts/prepare-source.sh` is safe to run again (after a `git pull` it moves kepyur to the new commit and puts the
 patches on again). Each release also has `playrx-source-<version>.tar.gz` (`scripts/make-source.sh`): the same
-source with all of it in place, which builds without git.
+source with all of it in place, which builds without git (the libraries' own apps, test captures and notes, which Play RX
+is not built from, are left out).
 
 ### Testing
 
@@ -316,6 +317,7 @@ wifi-sdr and devourer, which it is built on. It comes with no warranty. Built wi
 | [libjpeg-turbo](https://libjpeg-turbo.org) (macOS, Linux) | IJG / BSD-style |
 | winpthreads (MinGW-w64 runtime, Windows) | MIT-style |
 
-devourer contains Realtek's firmware for the RTL8822B chip (as a C array), which ends up inside the Play RX
-program. That firmware is Realtek's, not covered by the GPL; it is distributed as devourer distributes it. See
+devourer contains Realtek's firmware for its Wi-Fi chips (as C arrays). Three end up inside the Play RX program: RTL8822B
+(the one the adapters here use), RTL8822C and RTL8822E. That firmware is Realtek's, not covered by Play RX's licence; it
+is distributed as devourer distributes it, unchanged. See
 [NOTICE.txt](NOTICE.txt).

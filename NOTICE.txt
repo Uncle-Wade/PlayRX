@@ -35,9 +35,11 @@ Built with
 
 Firmware
 --------
-devourer includes Realtek's firmware for the RTL8822B chip (hal/hal8822b_fw.c), which is
-built into the Play RX program and loaded onto the adapter. It belongs to Realtek, is not covered by
-the GPL, and is distributed as devourer distributes it.
+devourer includes Realtek's firmware for its Wi-Fi chips. Three are built into the Play RX program:
+RTL8822B (hal/hal8822b_fw.c), the one loaded onto the adapters Play RX uses, RTL8822C
+(hal/hal8822c_fw.c) and RTL8822E (hal/hal8822e_fw.c). The source package has those for devourer's
+other chips as well. The firmware is Copyright (c) Realtek Semiconductor Corporation, is not
+covered by Play RX's licence, and is distributed as devourer distributes it, unchanged.
 
 Your data
 ---------
