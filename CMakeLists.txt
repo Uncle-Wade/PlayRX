@@ -160,7 +160,7 @@ set(SIM_SOURCES src/sim/sim_receiver.cpp src/sim/sim_adapters.cpp)
 # saved as HDZero load as analog).
 option(PLAYRX_HDZERO "receive HDZero as well as analog" ON)
 if(PLAYRX_HDZERO)
-  set(ARX_HDZ_SOURCE src/radio/radio_hdz.cpp)
+  set(ARX_HDZ_SOURCE src/radio/radio_hdz.cpp src/radio/hdz_watch.cpp src/radio/osd_draw.cpp)
   set(ARX_HDZ_LIB hdz_dsp)
 else()
   set(ARX_HDZ_SOURCE src/radio/radio_hdz_off.cpp)
@@ -170,13 +170,33 @@ else()
   message(STATUS "Play RX: without HDZero (PLAYRX_HDZERO=OFF)")
 endif()
 
+# The app's Auto gain (src/radio/gain_control.h, analog_gain.h, hdz_gain.h: fpvDROID's) against fpvDROID's own tests
+add_executable(gain_tests tests/gain/gain_tests.cpp src/radio/analog_gain.cpp src/radio/gain_control.cpp)
+target_include_directories(gain_tests PRIVATE src/radio tests/gain)
+target_compile_options(gain_tests PRIVATE -O2 -Wall)
+add_test(NAME playrx_gain COMMAND gain_tests)
+set_tests_properties(playrx_gain PROPERTIES LABELS "playrx;slow" TIMEOUT 1500)  # (~6 min)
+# The HDZero watch (src/radio/hdz_watch.h) fed kepyur's synthetic HDZero transmitter; the OSD with web/BTFL_000.bmp
+if(PLAYRX_HDZERO)
+  find_package(Threads REQUIRED)
+  add_executable(hdz_watch_test tests/hdz_watch_test.cpp src/radio/hdz_watch.cpp src/radio/osd_draw.cpp src/platform/perf.cpp)
+  target_include_directories(hdz_watch_test PRIVATE src/radio src/platform third_party/kepyur/native/tools)
+  if(WIN32)
+    target_include_directories(hdz_watch_test BEFORE PRIVATE ${COMPAT_DIR})
+  endif()
+  target_link_libraries(hdz_watch_test PRIVATE kepyur_dsp hdz_dsp wsdrcore Threads::Threads)
+  target_compile_options(hdz_watch_test PRIVATE -O2 -Wall)
+  add_test(NAME playrx_hdz_watch COMMAND hdz_watch_test ${CMAKE_CURRENT_SOURCE_DIR}/web/BTFL_000.bmp)
+  set_tests_properties(playrx_hdz_watch PROPERTIES LABELS playrx TIMEOUT 300)
+endif()
+
 # The radio's sample work (unpacking the banks, the two antennas' combining) at -O3 everywhere, like kepyur_dsp:
 # GCC's -O2 vectorises only loops that need no tail, and these are what keeps the DSP thread up with the stream.
 set_source_files_properties(src/radio/radio.cpp src/radio/combine.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 
 # ---------------------------------------------------------------------------------------------------- Windows
 if(WIN32)
-  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp ${ARX_HDZ_SOURCE} src/platform/perf.cpp src/radio/combine.cpp
+  set(APP_COMMON src/app/main.cpp src/radio/radio.cpp ${ARX_HDZ_SOURCE} src/radio/gain_control.cpp src/radio/analog_gain.cpp src/platform/perf.cpp src/radio/combine.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/platform/win_libusb_env.cpp src/stream/live_out.cpp
                  src/stream/rtmp.cpp src/stream/live_encoder_win.cpp src/stream/dvr_win.cpp src/vcam/vcam_writer.cpp src/lowlat/lowlat_win.cpp src/capture/capture_win.cpp
                  src/capture/net_feed.cpp)
@@ -231,7 +251,7 @@ if(WIN32)
 elseif(APPLE)
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(TURBOJPEG REQUIRED IMPORTED_TARGET libturbojpeg)
-  set(MAC_COMMON src/app/main.cpp src/platform/perf.cpp src/app/mac_window.mm src/radio/radio.cpp ${ARX_HDZ_SOURCE} src/radio/combine.cpp
+  set(MAC_COMMON src/app/main.cpp src/platform/perf.cpp src/app/mac_window.mm src/radio/radio.cpp ${ARX_HDZ_SOURCE} src/radio/gain_control.cpp src/radio/analog_gain.cpp src/radio/combine.cpp
                  src/feeds/feed_server.cpp src/timing/timing.cpp src/stream/live_out.cpp src/stream/rtmp.cpp
                  src/stream/live_encoder_mac.mm src/capture/capture_stub.cpp src/capture/net_feed.cpp)
   set(MAC_INCLUDES src/capture src/stream src/platform src/app src/radio src/feeds src/sim src/timing third_party/webview)
@@ -290,7 +310,7 @@ else()
       message(STATUS "Linux: WebKitGTK not found (webkit2gtk-4.1): headless only")
     endif()
   endif()
-  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp ${ARX_HDZ_SOURCE} src/platform/perf.cpp src/radio/combine.cpp src/feeds/feed_server.cpp
+  set(LINUX_COMMON src/app/main.cpp src/radio/radio.cpp ${ARX_HDZ_SOURCE} src/radio/gain_control.cpp src/radio/analog_gain.cpp src/platform/perf.cpp src/radio/combine.cpp src/feeds/feed_server.cpp
                    src/timing/timing.cpp src/stream/live_out.cpp src/capture/capture_stub.cpp src/capture/net_feed.cpp
                    src/platform/keep_awake_linux.cpp)
   set_source_files_properties(src/app/main.cpp PROPERTIES COMPILE_DEFINITIONS ARX_VERSION="${ARX_VERSION}")

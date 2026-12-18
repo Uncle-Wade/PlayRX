@@ -71,9 +71,13 @@ const statePill = s => {
 };
 // two-antenna video: what each antenna adds (the radio's last second)
 function abInfo(p) {
-  if (p.system === 'hdzero') return '<span class="faint" title="HDZero is decoded from one antenna (A) for now">One antenna</span>';
   const d = p.ab;
   if (!d || !d.on) return '<span class="faint">Off</span>';
+  if (p.system === 'hdzero') {  // HDZero: both antennas through the decoder (Combine), or the better one (Best)
+    const tiph = `A ${d.snr_a.toFixed(1)} dB, B ${d.snr_b.toFixed(1)} dB signal over noise${d.best ? ` · ${d.switches} switch${d.switches === 1 ? '' : 'es'}` : ''}`;
+    if (d.snr_a <= 0 && d.snr_b <= 0) return `<span class="faint">${d.best ? 'Best' : 'Combined'} · no signal</span>`;
+    return `<span class="pill pill-good" title="${esc(tiph)}">${d.best ? `Best · ${d.active ? 'B' : 'A'}` : 'Combined'}</span>`;
+  }
   if (d.snr_a <= -99) return '<span class="faint">On</span>';
   if (d.snr_a < 0 && d.snr_b < 0) return '<span class="faint">On · no signal</span>';
   if (d.fallback) {
@@ -499,13 +503,13 @@ views.pilots = el => {
           <div class="sl-acts"><button class="btn btn-sm" data-act="remove" title="Remove from slot ${p.slot}">Remove</button></div></div>
         <div class="sl-body">
           <section class="sl-sec sl-radio"><div class="rc-sec-h">Radio</div><div class="sl-grid">
-            ${S.state?.hdzero === false ? '' : fld('System', `<select class="select" data-k="system"><option value="analog" ${p.system === 'hdzero' ? '' : 'selected'}>Analog</option><option value="hdzero" ${p.system === 'hdzero' ? 'selected' : ''}>HDZero</option></select>`, 'The video system the pilot flies. HDZero: Raceband channels only, decoded at 40 MS/s (about one CPU core per HDZero pilot). Unofficial: not made or supported by HDZero or Divimath.')}
+            ${S.state?.hdzero === false ? '' : fld('System', `<select class="select" data-k="system"><option value="analog" ${p.system === 'hdzero' ? '' : 'selected'}>Analog</option><option value="hdzero" ${p.system === 'hdzero' ? 'selected' : ''}>HDZero</option></select>`, 'The video system the pilot flies. HDZero: Raceband channels only, decoded at 40 MS/s (one to two CPU cores per HDZero pilot; Diversity applies as for analog), with the OSD drawn in the HDZero goggles font. Unofficial: not made or supported by HDZero or Divimath.')}
             ${fld('Channel', `<select class="select" data-k="mhz">${channelOptions(p.mhz, p.channel, p.system === 'hdzero')}</select>`)}
             ${fld('Video', `<select class="select" data-k="video">${videoOpts(p)}</select>`, 'Video from the adapter, or from a USB video receiver / capture card (set its channel on the receiver itself). With USB video the adapter only times laps (none needed with RotorHazard).')}
             ${fld('Adapter', `<select class="select" data-k="adapter">${adapterOpts(p)}</select>`, 'Which adapter this slot uses. Auto: whichever is free. Name adapters on Adapters &amp; scan.')}
             ${fld('Diversity', '<span class="sl-val" data-k="abinfo"></span>', 'Settings → Diversity: both antennas combined, or the cleaner one')}
-            ${fld('Picture', `<select class="select" data-k="shape"><option value="0" ${p.shape ? '' : 'selected'}>Auto</option><option value="1" ${p.shape === 1 ? 'selected' : ''}>4:3</option><option value="2" ${p.shape === 2 ? 'selected' : ''}>16:9</option></select>`, 'The camera&#39;s picture shape (analog). 16:9: a 16:9 camera squeezes its picture into the 4:3 frame; it is shown 16:9 with black bars above and below, in the same box. Auto: 16:9 when the camera sends the widescreen signal (PAL WSS / NTSC ID-1). Many FPV cameras don&#39;t: then pick 16:9.')}
-            ${rx ? fld('Gain', `<div class="row tight" style="flex-wrap:nowrap"><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? 30 : p.gain_db}" style="width:64px"><span class="faint">dB</span><button class="btn btn-sm btn-ghost" data-act="autogain" title="Set from the strongest signal of the last 20 s">Auto</button></div>`) : ''}
+            ${fld('Picture', `<select class="select" data-k="shape"><option value="0" ${p.shape ? '' : 'selected'}>Auto</option><option value="1" ${p.shape === 1 ? 'selected' : ''}>4:3</option><option value="2" ${p.shape === 2 ? 'selected' : ''}>16:9</option></select>`, 'The camera&#39;s picture shape. 16:9: a 16:9 camera squeezes its picture into the 4:3 frame; it is shown 16:9 with black bars above and below, in the same box. Auto: 16:9 when the camera sends the widescreen signal (PAL WSS / NTSC ID-1; many analog FPV cameras don&#39;t: then pick 16:9), or for HDZero when the VTX says its camera is 16:9 (and always in 1080p30), as the HDZero goggles show it.')}
+            ${rx ? fld('Gain', `<div class="row tight" style="flex-wrap:nowrap"><input class="input num" data-k="gain" type="number" min="0" max="45" step="1" value="${p.gain_db < 0 ? 30 : p.gain_db}" style="width:64px"><span class="faint">dB</span><button class="btn btn-sm btn-ghost" data-act="autogain" title="Set from the strongest signal of the last 20 s">Auto</button>${p.gain_now >= 0 && (p.system === 'hdzero' || S.settings.auto_gain) ? `<span class="faint" title="${p.system === 'hdzero' ? 'HDZero picks its own gain from the signal' : 'Settings: Auto gain (analog) is on'}">now ${p.gain_now} dB</span>` : ''}</div>`) : ''}
           </div></section>
           ${rx ? '' : `<section class="sl-sec"><div class="rc-sec-h">Timing</div><div class="sl-grid one">
             ${fld('Quad', p.pilot_id ? `<div class="sl-qp" data-qp-slot="${p.slot}"></div>` : '<span class="faint sl-val">Guest: no quads</span>', 'The quad this pilot flies: its gate timing (and RotorHazard levels) are kept with it', 'div')}
@@ -774,6 +778,12 @@ views.settings = (el, arg) => {
         its tuning, where the chip filters out the black level (stripes at the left edge, ghost outlines) and adds a little
         noise. Leave it on: turn it off only to compare.</div></div>
         <input type="checkbox" class="switch" data-s="offset_tune"></div>
+      <div class="setting"><div><div class="setting-t">Auto gain (analog) <span class="pill pill-warn">New</span></div>
+        <div class="setting-d">Each adapter's gain follows its analog signal (fpvDROID's Auto gain): 30 dB for a new channel, up at
+        once when the signal falls (a quad behind a wall), down 15 dB after a second at the receiver's limit (a quad close by,
+        where the colour gets noisy). Off: each pilot's own gain from the Pilots page, as before. HDZero always picks its own
+        gain. Applies to every receiver straight away (its picture restarts).</div></div>
+        <input type="checkbox" class="switch" data-s="auto_gain"></div>
       <div class="setting"><div><div class="setting-t">Spread decoding over more cores</div>
         <div class="setting-d">For slower PCs (Intel N100 or Celeron, older laptops): each feed's finished pictures are built on a
         core of their own, so the core decoding the signal goes straight on with the next lines. Turn it on if the picture

@@ -4,14 +4,15 @@
 
 namespace kp {
 
-void Radio::start_hdz() {}
+void Radio::HdzGone::operator()(HdzWatch *) const {}  // (never made)
 void Radio::stop_hdz() {}
 void Radio::reset_hdz() {}
+void Radio::end_hdz() {}
 void Radio::begin_watch_hdz() {}
-void Radio::hdz_gain(const Bank &) {}
+void Radio::hdz_gain(const Bank &, const HdzLevel::Looked &) {}
 void Radio::handle_watch_hdz(Bank &) {}
-void Radio::hdz_frontend_loop() {}
-void Radio::hdz_equalize_loop() {}
 void Radio::status_hdz(std::ostream &) {}
+bool Radio::hdz_picture() { return false; }
+void Radio::log_hdz_status() {}
 
 }  // namespace kp

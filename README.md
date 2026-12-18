@@ -10,6 +10,23 @@ decoder is [fpvDROID](https://github.com/Auburn/fpvDROID)'s analog decoder, as k
 
 This is a fork of [scerstt/PlayRX](https://github.com/scerstt/PlayRX). What's different here.
 
+New in 0.9.6.2:
+
+- **HDZero, fpvDROID's fixes** ([fpvDROID](https://github.com/Auburn/fpvDROID) v1.0.1): its HDZero watch in place of
+  Play RX's own, which brings
+  - **both antennas**, as Settings > Diversity says: *Combine* puts both through the decoder, *Best* takes the better one;
+  - **the OSD**: the flight controller's characters drawn on the picture as the HDZero goggles lay them out, in their font;
+  - **lost USB data no longer costs the frame**: stand-ins keep the symbols after it in place, and the blocks it hid keep
+    the picture before (fpvDROID [#119](https://github.com/Auburn/fpvDROID/pull/119), from apoorv1in's fork), and a
+    misjudged symbol count put right;
+  - **540p60** (the narrow band), found by itself;
+  - **the gain** read only from data the adapter took at the gain in use, so a change is never answered twice;
+  - **the picture's shape**: Picture: Auto shows 16:9 when the VTX says its camera is 16:9, as the goggles do;
+  - decoding on more threads, and the VTX's mode named when it is one the decoder does not take.
+  Tested with a synthetic transmitter and the simulator only, not with HDZero gear yet.
+- **Auto gain for analog** (Settings > Receivers, off by default): the gain follows the signal (fpvDROID's Auto gain):
+  30 dB for a new channel, up at once when the signal falls, down after a second at the receiver's limit.
+
 New in 0.9.6:
 
 - **The adapter gets out of a USB 3 stall by itself.** An RTL8812BU on USB 3 can stop sending until its receive DMA is
@@ -120,8 +137,12 @@ The kepyur changes are in [patches/](patches/README.md).
 
 ## HDZero
 
-A feed can be HDZero instead of analog: **Feeds → System**. Raceband channels, 40 MS/s, one antenna. The decoder is
-[fpvDROID](https://github.com/Auburn/fpvDROID)'s, as [kepyur](https://github.com/gilankpam/kepyur) carries it.
+A feed can be HDZero instead of analog: **Feeds → System**. Raceband channels, 40 MS/s, both antennas as Settings >
+Diversity says, the gain picked from the signal. The decoder is [fpvDROID](https://github.com/Auburn/fpvDROID)'s, as
+[kepyur](https://github.com/gilankpam/kepyur) carries it, with fpvDROID's newer fixes (patches/); the watch around it is
+fpvDROID's too. The OSD is drawn with the HDZero goggles' Betaflight font (`web/BTFL_000.bmp`, from the
+[HDZero Goggle](https://github.com/hd-zero/hdzero-goggle) project, MIT); a `BTFL_000.bmp` of your own in the data folder
+(below) is used instead.
 
 - **Unofficial.** It is not made, checked or supported by HDZero or Divimath, so please bring problems with it here, not to
   them. For the full HDZero experience, use their goggles and receivers.

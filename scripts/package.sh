@@ -14,7 +14,7 @@ stage="$ROOT/dist/stage/PlayRX"
 rm -rf "$stage"
 mkdir -p "$stage/web" "$stage/licenses"
 cp "$BUILD/PlayRX.exe" "$BUILD/PlayLeagueCam.dll" "$BUILD/libusb-1.0.dll" "$BUILD/libwinpthread-1.dll" "$stage/"
-cp "$ROOT"/web/*.html "$ROOT"/web/*.js "$ROOT"/web/*.css "$stage/web/"
+cp "$ROOT"/web/*.html "$ROOT"/web/*.js "$ROOT"/web/*.css "$ROOT"/web/*.bmp "$stage/web/"  # (BTFL_000.bmp: HDZero's OSD font)
 cp "$ROOT/NOTICE.txt" "$stage/"
 cp "$ROOT/LICENSE" "$stage/licenses/GPL-2.0.txt"
 cp "$ROOT/third_party/kepyur/third_party/libusb/COPYING" "$stage/licenses/LGPL-2.1-libusb.txt"

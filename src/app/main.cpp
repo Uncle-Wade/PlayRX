@@ -94,6 +94,9 @@ bool g_headless = true;
 #include "watchdog.h"
 #include "log.h"
 #include "radio.h"
+#ifndef PLAYRX_NO_HDZERO
+#include "osd_draw.h"  // HDZero's OSD font
+#endif
 #include "spectrum.h"
 #include "capture.h"
 #include "net_feed.h"
@@ -289,6 +292,7 @@ struct Settings {
   bool repair = false;      // sparkle repair: FM clicks patched over, badly hit lines kept from the last field
   bool noise_filter = true; // the channel filter that comes in ahead of the demod while the sync is noisy (kepyur)
   bool offset_tune = true;  // tune each receiver ~4 MHz beside its pilot (off the chip's DC point: no edge stripes)
+  bool auto_gain = false;   // analog: the gain follows the signal (fpvDROID's Auto gain), not the pilot's own
   bool filter20 = true;     // at 20 MS/s the adapter's 20 MHz receive filter (wifi-sdr's dfir_for): nothing folds in
   bool smooth_lines = true; // each field's lines in place, the lines between interpolated (no stair-steps, no bobbing)
   bool steady_lines = true; // line timing as a gear-shifted second-order loop, edges between samples (kp::set_steady_lines)
@@ -712,7 +716,7 @@ void save_settings() {
   const Settings &s = g_settings;
   std::ostringstream f;
   f << "# AnalogRX settings\nbands=" << s.bands << "\nlan=" << s.lan << "\nguided=" << s.guided << "\nauto_gate=" << s.auto_gate << "\npasses=" << s.passes
-    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\ndvr_hevc=" << s.dvr_hevc << "\ndvr_quality=" << s.dvr_quality << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nfilter20=" << s.filter20 << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nsharp_scaling=" << s.sharp_scaling << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nnoise_filter=" << s.noise_filter << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
+    << "\nvoice=" << s.voice << "\nvolume=" << s.volume << "\nrate=" << s.rate << "\npitch=" << s.pitch << "\nvoice_id=" << s.voice_id << "\nprecheck=" << s.precheck << "\ntiming_only=" << s.timing_only << "\nts_on=" << s.ts_on << "\nts_host=" << s.ts_host << "\nts_port=" << s.ts_port << "\nts_fps=" << s.ts_fps << "\nts_kbps=" << s.ts_kbps << "\ndvr_hevc=" << s.dvr_hevc << "\ndvr_quality=" << s.dvr_quality << "\nts_bars=" << s.ts_bars << "\nvcam_mask=" << s.vcam_mask << "\ntiming_wide=" << s.timing_wide << "\nportable=" << s.portable << "\ncall_laps=" << s.call_laps << "\nmsps=" << s.msps << "\ndiversity=" << s.diversity << "\nrepair=" << s.repair << "\noffset_tune=" << s.offset_tune << "\nauto_gain=" << s.auto_gain << "\nfilter20=" << s.filter20 << "\nsmooth_lines=" << s.smooth_lines << "\nsteady_lines=" << s.steady_lines << "\ntwo_core=" << s.two_core << "\nauto_fps=" << s.auto_fps << "\nbattery=" << s.battery << "\nhd=" << s.hd << "\nsharp_osd=" << s.sharp_osd << "\nsharp_scaling=" << s.sharp_scaling << "\nusb3_recovery=" << s.usb3_recovery << "\ncomb=" << s.comb << "\nnoise_filter=" << s.noise_filter << "\nquick_mode=" << s.quick_mode << "\nquick_laps=" << s.quick_laps
     << "\nquick_time=" << s.quick_time << "\nquick_cap=" << s.quick_cap << "\npin_league=" << s.pin_league << "\nobs_on=" << s.obs_on << "\nobs_sources=" << s.obs_sources << "\nobs_url=" << s.obs_url << "\nobs_pass=" << s.obs_pass
     << "\nscene_pre=" << s.scene_pre << "\nscene_race=" << s.scene_race << "\nscene_results=" << s.scene_results
     << "\nrh_on=" << s.rh_on << "\nrh_url=" << s.rh_url << "\nrh_user=" << s.rh_user << "\nrh_pass=" << s.rh_pass << "\nrh_sync=" << s.rh_sync << "\nrh_skip=" << s.rh_skip
@@ -745,6 +749,8 @@ void load_settings() {
       g_settings.repair = v == "1";
     } else if (k == "offset_tune") {
       g_settings.offset_tune = v == "1";
+    } else if (k == "auto_gain") {
+      g_settings.auto_gain = v == "1";
     } else if (k == "filter20") {
       g_settings.filter20 = v == "1";
     } else if (k == "smooth_lines") {
@@ -876,7 +882,7 @@ std::string settings_json() {
   o << "],\"lan\":" << b(s.lan) << ",\"lan_active\":" << b(g_app.lan) << ",\"port\":" << g_feeds.port()
     << ",\"guided\":" << b(s.guided) << ",\"auto_gate\":" << b(s.auto_gate)
     << ",\"passes\":" << s.passes << ",\"voice\":" << b(s.voice)
-    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"filter20\":" << b(s.filter20) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << s.auto_fps << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"sharp_scaling\":" << b(s.sharp_scaling) << ",\"lowlat_scale\":" << s.lowlat_scale << ",\"lowlat_vsync\":" << b(s.lowlat_vsync) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"noise_filter\":" << b(s.noise_filter) << ",\"quick_mode\":" << q(s.quick_mode)
+    << ",\"volume\":" << s.volume << ",\"rate\":" << s.rate << ",\"pitch\":" << s.pitch << ",\"voice_id\":" << q(s.voice_id) << ",\"precheck\":" << q(s.precheck) << ",\"timing_only\":" << b(s.timing_only) << ",\"timing_wide\":" << b(s.timing_wide) << ",\"portable\":" << b(s.portable) << ",\"call_laps\":" << b(s.call_laps) << ",\"msps\":" << s.msps << ",\"diversity\":" << s.diversity << ",\"repair\":" << b(s.repair) << ",\"offset_tune\":" << b(s.offset_tune) << ",\"auto_gain\":" << b(s.auto_gain) << ",\"filter20\":" << b(s.filter20) << ",\"smooth_lines\":" << b(s.smooth_lines) << ",\"steady_lines\":" << b(s.steady_lines) << ",\"two_core\":" << b(s.two_core) << ",\"auto_fps\":" << s.auto_fps << ",\"battery\":" << s.battery << ",\"hd\":" << b(s.hd) << ",\"sharp_osd\":" << b(s.sharp_osd) << ",\"sharp_scaling\":" << b(s.sharp_scaling) << ",\"lowlat_scale\":" << s.lowlat_scale << ",\"lowlat_vsync\":" << b(s.lowlat_vsync) << ",\"usb3_recovery\":" << b(s.usb3_recovery) << ",\"comb\":" << b(s.comb) << ",\"noise_filter\":" << b(s.noise_filter) << ",\"quick_mode\":" << q(s.quick_mode)
     << ",\"quick_laps\":" << s.quick_laps << ",\"quick_time\":" << s.quick_time << ",\"quick_cap\":" << b(s.quick_cap) << ",\"pin_league\":" << s.pin_league << ",\"obs_on\":" << b(s.obs_on) << ",\"obs_sources\":" << b(s.obs_sources)
     << ",\"ts_on\":" << b(s.ts_on) << ",\"ts_host\":" << q(s.ts_host) << ",\"ts_port\":" << s.ts_port << ",\"ts_fps\":" << s.ts_fps << ",\"ts_kbps\":" << s.ts_kbps << ",\"dvr_hevc\":" << b(s.dvr_hevc) << ",\"dvr_quality\":" << s.dvr_quality << ",\"ts_bars\":" << b(s.ts_bars) << ",\"vcam_mask\":" << s.vcam_mask
     << ",\"obs_url\":" << q(s.obs_url) << ",\"obs_pass_set\":" << b(!s.obs_pass.empty()) << ",\"scene_pre\":" << q(s.scene_pre)
@@ -971,6 +977,10 @@ void apply_settings(const std::string &body) {
   if (jhas(body, "offset_tune")) {
     s.offset_tune = jbool(body, "offset_tune");
     KP_LOGI("tuning beside the channel %s", s.offset_tune ? "on" : "off");
+  }
+  if (jhas(body, "auto_gain")) {
+    s.auto_gain = jbool(body, "auto_gain");
+    KP_LOGI("Auto gain (analog) %s", s.auto_gain ? "on" : "off");  // the radios pick it up on the next tick
   }
   if (jhas(body, "repair")) {
     s.repair = jbool(body, "repair");
@@ -1236,7 +1246,7 @@ void slot_frame(int n, const uint8_t *bgrx, int w, int h) {
 void update_wide(int n) {
   const Slot *s = g_app.slots[n].get();
   bool w = false;
-  if (s && s->kind == kp::Kind::Analog) {
+  if (s) {  // (HDZero: Auto goes by the shape the goggles would show, as the VTX's status packet says: radio_hdz.cpp)
     if (g_shape[n] == 2) w = true;
     else if (g_shape[n] == 0 && !ext_video(n) && s->rx.radio && !s->rx.opening) w = jnum(s->rx.status, "wide", -1) == 1;
   }
@@ -2200,6 +2210,7 @@ void feed_timing() {
     }
     if (!timed) r.set_diversity(g_settings.diversity);  // Settings -> Diversity (takes effect at once)
     if (r.set_offset_tuning(g_settings.offset_tune)) tune_slot(i);  // Settings -> Tune beside the channel: retune
+    if (r.set_auto_gain(g_settings.auto_gain && !timed)) tune_slot(i);  // Settings -> Auto gain: an analog watch anew
     r.set_filter20(g_settings.filter20);             // (a change restarts the stream)
     // gate settings changed (on the tuning view): apply the gain
     const uint64_t v = g_timing.config_version(i);
@@ -2630,7 +2641,7 @@ std::string state_json() {
         << ",\"shape\":" << g_shape[i] << ",\"wide\":" << (g_wide[i].load() ? "true" : "false") << ",\"wide_signal\":" << num(jnum(j, "wide", -1), 0)
         << ",\"fps\":" << num(jnum(j, "fps"), 0) << ",\"busy\":" << num(jnum(j, "auto_rate"), 0) << ",\"lock\":" << num(jnum(j, "lock"), 2)
         << ",\"std\":" << q(jstr(j, "std")) << ",\"colour\":" << (jbool(j, "colour") ? "true" : "false")
-        << ",\"gain_db\":" << num(s->gain_applied, 0) << ",\"url\":" << q(g_feeds.url(i))
+        << ",\"gain_db\":" << num(s->gain_applied, 0) << ",\"gain_now\":" << num(jnum(j, "gain_now", -1), 0) << ",\"url\":" << q(g_feeds.url(i))
         << ",\"ab\":{\"on\":" << (jnum(j, "diversity") > 0 ? "true" : "false") << ",\"best\":" << (jnum(j, "diversity") == 2 ? "true" : "false") << ",\"fallback\":" << num(jnum(j, "fallback"), 0)
         << ",\"lag\":" << num(jnum(j, "lag"), 0) << ",\"lag_measured\":" << (jbool(j, "lag_measured") ? "true" : "false")
         << ",\"active\":" << num(jnum(j, "active"), 0) << ",\"switches\":" << num(jnum(j, "switches"), 0) << ",\"snr_a\":" << num(jnum(j, "snr_a", -99), 1)
@@ -2640,7 +2651,8 @@ std::string state_json() {
         if (s->kind == kp::Kind::Hdz)  // HDZero: its signal quality (EVM, more negative is better) and the gain it runs at
           o << ",\"hdz\":{\"evm\":" << num(jnum(j, "evm_db"), 1) << ",\"gain\":" << num(jnum(j, "gain_db", -1), 0)
             << ",\"level\":" << num(jnum(j, "level"), 0) << ",\"sync\":" << (jbool(j, "sync") ? "true" : "false")
-            << ",\"fc\":" << q(jstr(j, "fc")) << "}";
+            << ",\"fc\":" << q(jstr(j, "fc")) << ",\"mode\":" << q(jstr(j, "hdz_mode"))
+            << ",\"decoded\":" << (jhas(j, "decoded") && !jbool(j, "decoded") ? "false" : "true") << "}";
         o << ",\"glitches\":{\"restarts\":" << num(jnum(j, "restarts"), 0) << ",\"rephases\":" << num(jnum(j, "rephases"), 0)
           << ",\"lost\":" << num(jnum(j, "losses"), 0) << ",\"clicks\":" << num(jnum(j, "clicks_repaired"), 0) << ",\"mended\":" << num(jnum(j, "lines_kept"), 0) << "}";
     }
@@ -3182,6 +3194,7 @@ LRESULT CALLBACK engine_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       rx->radio->set_gain(s.gain_applied);
       rx->radio->set_diversity(g_settings.diversity);
       rx->radio->set_offset_tuning(g_settings.offset_tune);
+      rx->radio->set_auto_gain(g_settings.auto_gain && !g_settings.timing_only && !ext_video(n));
       rx->radio->set_filter20(g_settings.filter20);
       rx->radio->set_watch_rate(g_settings.msps == 40 ? 1 : 2);
       tune_slot(n);
@@ -3258,6 +3271,23 @@ void front_after_restart(int64_t up) {
   }
 }
 #endif
+
+// HDZero's OSD font (the goggles' BTFL_000.bmp, hdzero-goggle, MIT): a copy in the data folder if there is one (a
+// font of the pilot's own), else the one beside the app in web/. Without one, HDZero pictures show no OSD.
+void load_osd_font() {
+#ifndef PLAYRX_NO_HDZERO
+  for (const std::filesystem::path &f : {data_dir() / "BTFL_000.bmp", g_app.web_dir / "BTFL_000.bmp"}) {
+    std::error_code ec;
+    if (!std::filesystem::exists(f, ec)) continue;
+    if (kp::osd_painter().load_bmp(f)) {
+      KP_LOGI("HDZero OSD font: %s", narrow(f.wstring()).c_str());
+      return;
+    }
+    KP_LOGW("HDZero OSD font: %s is not a font of 16 x 32 glyphs of 24 x 36 (24-bit .bmp)", narrow(f.wstring()).c_str());
+  }
+  KP_LOGW("HDZero OSD font: none found, HDZero pictures show no OSD");
+#endif
+}
 
 std::filesystem::path find_web_dir() {
   // next to the exe (a packaged install), else the project's web\ (two up from build\win)
@@ -3408,6 +3438,7 @@ int main(int argc_in, char **argv_in) {
   }
   g_app.web_dir = find_web_dir();
   load_settings();
+  load_osd_font();
   KP_LOGI("%s %s %s: data in %s", kProduct, kVersion, g_app.sim ? "(simulated)" : "", narrow(data_dir().wstring()).c_str());
   if (!g_restarted_why.empty())
     KP_LOGW("watchdog: started again: %s (the last run's logs: log.prev.txt, radio-log.prev.txt)", g_restarted_why.c_str());

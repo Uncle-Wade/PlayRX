@@ -21,8 +21,11 @@ release (playrx-source-<version>.tar.gz) and in the repository.
 Built with
 ----------
 - kepyur (FPV video receiver for RTL8812BU adapters) - GPL-2.0
-- fpvDROID (the analog and HDZero decoders, as kepyur carries them) - GPL-2.0
-- HDZero Goggle project (the layout of the on-screen text rows) - MIT (text at the end)
+- fpvDROID (the analog and HDZero decoders, as kepyur carries them; the HDZero watch, the Auto gain
+  and their tests, in src/radio and tests) - GPL-2.0. Its HDZero fix for lost USB data comes from
+  apoorv1in's fork of fpvDROID (github.com/apoorv1in/fpvDROID) - GPL-2.0
+- HDZero Goggle project (the layout of the on-screen text rows; the OSD font web\BTFL_000.bmp,
+  unchanged) - MIT (text at the end)
 - wifi-sdr (raw sample streaming from the adapter) - GPL-2.0-only
 - devourer (userspace Realtek USB driver) - GPL-2.0 (licenses\GPL-2.0.txt)
 - libusb - LGPL-2.1 (licenses\LGPL-2.1-libusb.txt)

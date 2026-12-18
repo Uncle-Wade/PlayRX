@@ -18,8 +18,11 @@
 #include <thread>
 #include <vector>
 
+#include "bank_order.h"
 #include "combine.h"
+#include "gain_control.h"
 #include "hdz.h"
+#include "hdz_gain.h"
 #include "spectrum.h"
 #include "video.h"
 
@@ -28,6 +31,8 @@ class Receiver;
 }
 
 namespace kp {
+
+class HdzWatch;
 
 // Play League: the video system a watch decodes. HDZero: always 40 MS/s, 960 x 720 frames (Frame::std null).
 enum class Kind { Analog, Hdz };
@@ -149,12 +154,13 @@ private:
     uint32_t gen;
     double fs, centre_hz, shift_hz;
     double t_s;  // arrival (steady clock, s)
+    double gain_db = -1;  // the gain the chip took it at (wifi-sdr's stamp, BankMeta::gain_db; < 0: none)
   };
   void measure(const Bank &b);  // levels + spectrum (DSP thread, watch mode)
   void measure(const Bank &b, double pa, double pb);  // ... with each path's summed power already worked out
   void dsp_loop();
   void decode_loop();
-  void on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, double fs, double centre, double shift);
+  void on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, double fs, double centre, double shift, double gain_db);
   void tune(double hz, int rate_sel, bool watching = false, bool hdz = false);
   void handle_watch(Bank &b);
   void handle_scan(Bank &b);
@@ -319,69 +325,51 @@ private:
   std::vector<float> _tl_win;
   std::vector<cf> _tl_fa, _tl_fb;
 
-  // ---- HDZero (radio_hdz.cpp): DSP thread (unpack, gain, resampler) -> front-end thread (sync, FFT) ->
-  // equalizer thread (equalizer, data link, block decode, colour; whole frames to _frames). The two threads start
-  // with the first HDZero watch and end with close().
+  // ---- HDZero (radio_hdz.cpp): the watch's decoder (hdz_watch.h: fpvDROID's HdzWatch), made with the watch's first
+  // bank and again when Diversity or the VTX's band changes, its threads with it. The DSP thread unpacks, reads the
+  // level and resamples; the decoder's own threads find, equalize and decode the symbols, frames to _frames.
   void handle_watch_hdz(Bank &b);
   void begin_watch_hdz();  // DSP thread: a new HDZero watch
-  void reset_hdz();        // DSP thread: a mode change (what is queued is of the watch before)
-  void start_hdz();
-  void stop_hdz();
-  void hdz_frontend_loop();
-  void hdz_equalize_loop();
-  void hdz_gain(const Bank &b);
-  void status_hdz(std::ostream &o);
-  bool _hdz_started = false;  // DSP thread / close()
-  std::unique_ptr<hdz::Resampler> _hrs;
-  double _hrs_shift = 0;
-  uint64_t _hwatch = 0;  // bumped by every new HDZero watch (a new front end)
-  std::vector<int16_t> _hiq;
-  struct HBlock {
-    std::vector<std::complex<float>> y;  // 27 MS/s, the carrier at 0 Hz
-    uint64_t watch;
-    double shift;
-    double t_s;  // when its bank arrived
+  void reset_hdz();        // DSP thread: a mode change (the watch before is over)
+  void stop_hdz();         // close()
+  void end_hdz();          // DSP thread: the watch's decoder goes, and its threads with it
+  void hdz_gain(const Bank &b, const HdzLevel::Looked &l);
+  void status_hdz(std::ostream &o);  // under _m
+  bool hdz_picture();                // under _m: a picture is coming
+  void log_hdz_status();             // under _m: the 5 s status line
+  struct HdzGone {
+    void operator()(HdzWatch *w) const;
   };
-  static constexpr size_t kHdzFeQueue = 256;  // ~50 ms of banks
-  std::thread _hfront;
-  std::mutex _hfqm;
-  std::condition_variable _hfqcv;
-  std::deque<HBlock> _hfq;
-  std::vector<std::vector<std::complex<float>>> _hfpool;
-  struct HBatch {
-    std::shared_ptr<hdz::FrontEnd> fe;
-    std::vector<hdz::EqIn> syms;
-    bool gap;  // batches before this one were dropped: the frame in progress is lost
-    double t_s;
-  };
-  static constexpr size_t kHdzEqQueue = 256;  // ~50 ms, about 5 symbols each
-  std::thread _heqz;
-  std::mutex _heqm;
-  std::condition_variable _heqcv;
-  std::deque<HBatch> _heq;
-  std::vector<std::vector<hdz::EqIn>> _hepool;
-  std::atomic<bool> _hquit{false};
-  std::atomic<uint64_t> _hfdropped{0}, _hedropped{0}, _hframes{0};
-  // status (under _m)
-  hdz::Status _hstat{};
-  float _hfps = 0;
-  double _hfload = 0, _heload = 0;
-  int64_t _hlast_frame_ms = -1;
-  hdz::Osd _hosd{};
-  // gain: the level of the samples kept in the receiver's clean range (upstream rules.h GainControl: every 100 ms,
-  // outside rms 85..260 towards 150, at most 6 dB up / 18 down, the stretch after a change skipped). The levels
-  // for lap timing are moved by the difference to the slot's gate gain, so the gate sees one steady scale.
-  double _hgain = 12;      // dB now (DSP thread; copy under _m for status)
-  double _hgain_ref = 30;  // the slot's gate gain (the scale of the levels)
+  std::unique_ptr<HdzWatch, HdzGone> _hdz;  // made and let go by the DSP thread, under _m
+  hdz::Band _hdz_band = hdz::Band::Wide;    // the band the last watch's VTX was found in
+  BankOrder _hdz_order;                     // DSP thread: banks lost before each one of the watch
+  uint64_t _hdz_lost_logged = 0;
+  int _hdz_div = -1;                        // the antennas the watch's decoder was made with
+  // gain: the level of the samples kept in the receiver's clean range (fpvDROID's GainControl / HdzGain: every 100 ms
+  // of banks the chip took at the gain in use, outside rms 85..260 towards 150, at most 6 dB up / 18 down, 12 dB to
+  // start, 36 at most). The levels for lap timing are moved by the difference to the slot's gate gain, so the gate
+  // sees one steady scale.
+  double _hgain_ref = 30;      // the slot's gate gain (the scale of the levels)
   double _hgain_max = 0;
-  double _hg_pow = 0;
-  int _hg_banks = 0;
-  bool _hg_skip = false;
-  double _hlevel_rms = 0;      // status
+  double _hgain_status = -1;   // under _m: the gain the app picked (HDZero, analog Auto gain)
+  double _hlevel_rms = 0;      // under _m: HDZero's last stretch
   float _lv_comp_db = 0;       // added to the levels measure() publishes (DSP thread)
   float _lv_comp_next = 0;
   int _lv_comp_delay = 0;      // banks until _lv_comp_next applies (the stream takes ~6 banks to change the gain)
-  double _hgain_status = -1;   // under _m
+
+  // ---- the gain the app picks (fpvDROID's GainControl): an HDZero watch's always; an analog watch's with Settings ->
+  // Auto gain on (set_auto_gain), else the pilot's own (set_gain: fixed, or the chip's AGC)
+  GainControl _gain;           // DSP thread (and its any-thread parts)
+  std::atomic<bool> _auto_gain{false};
+  bool _app_gain = false;      // DSP thread: the watch in hand has the app's gain
+  void write_watch_gain(const char *what);  // DSP thread: _gain's pick to the chip, live (no restart)
+  void analog_gain(const Bank &b, bool both);  // DSP thread: an analog bank to the Auto gain
+public:
+  // Settings -> Receivers -> Auto gain (analog): an analog watch's gain follows its signal (fpvDROID's AnalogGain:
+  // 30 dB for a new carrier, up at once when it falls, down 15 dB after a second at the receiver's ceiling) instead of
+  // the pilot's own. True: a change while watching analog, which the next tune takes up (retune).
+  bool set_auto_gain(bool on);
+private:
 };
 
 int64_t now_ms();

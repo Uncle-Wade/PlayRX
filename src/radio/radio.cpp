@@ -153,7 +153,7 @@ void Radio::open(int bus, const std::string &port) {
   kp::set_thread_hook(decoder_thread);  // the decoder's own thread (pictures): named
   _decoder = std::thread([this] { decode_loop(); });
   _rx->start([this](const uint8_t *b, size_t n, const wsdr::BankMeta &m) {
-    on_bank(b, n, m.seq, m.gen, m.fs, m.centre_hz, m.shift_hz);
+    on_bank(b, n, m.seq, m.gen, m.fs, m.centre_hz, m.shift_hz, m.gain_db);
   });
 }
 
@@ -198,7 +198,7 @@ void Radio::close() {
 }
 
 // Receiver stream thread: copy only.
-void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, double fs, double centre, double shift) {
+void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, double fs, double centre, double shift, double gain_db) {
   thread_local bool boosted = false;
   if (!boosted) {
     boosted = true;
@@ -229,7 +229,7 @@ void Radio::on_bank(const uint8_t *b, size_t n, uint64_t seq, uint32_t gen, doub
       _q.pop_front();
       _dropped++;
     }
-    _q.push_back(Bank{std::move(v), seq, gen, fs, centre, shift, t_s});
+    _q.push_back(Bank{std::move(v), seq, gen, fs, centre, shift, t_s, gain_db});
     // battery saver (max): the DSP thread woken once ~5 ms of banks are in, not for each one
     if (batching() && _q.size() < batch_banks(fs, n)) wake = false;
   }
@@ -291,7 +291,14 @@ void Radio::tune(double hz, int rate_sel, bool watching, bool hdz) {
     std::lock_guard<std::mutex> l(_m);
     s.agc = _gain_db < 0;
     if (_gain_db >= 0) s.gain_db = _gain_db;
-    if (hdz) s.agc = false, s.gain_db = _hgain;  // HDZero: its own gain (the chip's AGC steps upset its equalizer)
+  }
+  // HDZero, and an analog watch with Auto gain: the gain the app picks (GainControl), fixed on the chip (the chip's AGC
+  // steps upset HDZero's equalizer, and streak a weak analog picture)
+  if (watching && (hdz || _app_gain)) {
+    s.agc = false;
+    s.gain_db = _gain.for_tune(true).db;
+    std::lock_guard<std::mutex> l(_m);
+    _hgain_status = s.gain_db;
   }
   _rx->set(s);
   std::lock_guard<std::mutex> l(_m);
@@ -343,6 +350,38 @@ void Radio::set_gain(double db) {
 }
 
 void Radio::set_diversity(int mode) { _diversity = mode; }
+
+bool Radio::set_auto_gain(bool on) {
+  if (_auto_gain.exchange(on) == on) return false;
+  std::lock_guard<std::mutex> l(_m);
+  return _mode == Mode::Watch && _watch_kind == Kind::Analog;
+}
+
+// The app's pick (GainControl) written to the chip while the stream runs (wifi-sdr's live gain: the gain alone, no
+// restart), and the levels for lap timing moved to stay on the gate gain's scale once the chip has it (~6 banks on).
+void Radio::write_watch_gain(const char *what) {
+  const double before = _rx->settings().gain_db;
+  wsdr::RxSettings s = _rx->settings();
+  s.agc = false;
+  s.gain_db = _gain.for_tune(true).db;
+  _rx->set(s);
+  _lv_comp_next = static_cast<float>(_hgain_ref - s.gain_db);
+  _lv_comp_delay = 8;
+  {
+    std::lock_guard<std::mutex> l(_m);
+    _hgain_status = s.gain_db;
+  }
+  KP_LOGI("radio: %s gain %.0f -> %.0f dB", what, before, s.gain_db);
+}
+
+// An analog bank of a watch with Auto gain: its paths' sums to the gain's reading (path B's too when both antennas
+// are in use: the stronger decides, the gain being one for both), and a change of the pick to the chip.
+void Radio::analog_gain(const Bank &b, bool both) {
+  LevelReading::Looked la, lb;
+  LevelReading::look(_iq.data(), _iq.size(), la);
+  if (both) LevelReading::look(_iqb.data(), _iqb.size(), lb);
+  if (_gain.watch({b.fs, b.shift_hz, b.gain_db, b.gen}, la, both ? &lb : nullptr, now_ms())) write_watch_gain("Auto");
+}
 
 
 std::vector<Pilot> Radio::pilots() {
@@ -454,6 +493,11 @@ void Radio::dsp_loop() {
       _live_kind = Kind::Analog;
       _lv_comp_db = _lv_comp_next = 0;
       _lv_comp_delay = 0;
+      _app_gain = false;
+      {
+        std::lock_guard<std::mutex> l(_m);
+        _hgain_status = -1;
+      }
       {
         std::lock_guard<std::mutex> l(_m);
         if (mode == Mode::Watch) _live_kind = _watch_kind;
@@ -467,7 +511,7 @@ void Radio::dsp_loop() {
           hz = _watch_hz;
         }
         begin_watch_hdz();
-        KP_LOGI("radio: watch %.3f MHz as HDZero at 40 MS/s, gain %.0f dB", hz / 1e6, _hgain);
+        KP_LOGI("radio: watch %.3f MHz as HDZero at 40 MS/s, gain %.0f dB", hz / 1e6, _gain.picked_db());
         tune(hz, 1, true, true);
       } else if (mode == Mode::Watch) {
         double hz;
@@ -483,6 +527,16 @@ void Radio::dsp_loop() {
         {
           std::lock_guard<std::mutex> l(_m);
           rate = _watch_rate;
+          _hgain_ref = _gain_db >= 0 ? _gain_db : 30;  // the gate's scale (AGC: as the default 30 dB)
+        }
+        // Settings -> Auto gain: the app picks the gain from the signal (GainControl, AnalogGain), else the pilot's own
+        _app_gain = _auto_gain.load();
+        if (_app_gain) {
+          _gain.set_by_hand(-1);
+          _gain.set_enabled(true);
+          _gain.watch_started(hz);
+          _lv_comp_db = _lv_comp_next = static_cast<float>(_hgain_ref - _gain.picked_db());
+          KP_LOGI("radio: Auto gain, %.0f dB to start", _gain.picked_db());
         }
         tune(hz, rate, true);
       } else if (mode == Mode::Scan) {
@@ -537,13 +591,7 @@ void Radio::dsp_loop() {
       _busy_s = 0;
       _load_t0_ms = t;
       if (++_status_ticks % 5 == 0 && _mode == Mode::Watch && _watch_kind == Kind::Hdz)
-        KP_LOGI("status: watch %.1f MHz HDZero, cpu dsp %.0f%% front end %.0f%% equalize+decode %.0f%%, dropped usb %llu "
-                "front end %llu equalize %llu, restarts %llu, %s carrier %.0f Hz clock %.1f ppm evm %.1f dB, fps %.0f, "
-                "gain %.0f dB level %.0f", _watch_hz / 1e6, _load * 100, _hfload * 100, _heload * 100,
-                (unsigned long long)_dropped.load(), (unsigned long long)_hfdropped.load(),
-                (unsigned long long)_hedropped.load(), (unsigned long long)(_rx ? _rx->status().restarts : 0),
-                _hstat.locked ? "locked" : "searching", _hstat.carrier_hz, _hstat.clock_ppm, _hstat.evm_db, _hfps,
-                _hgain_status, _hlevel_rms);
+        log_hdz_status();
       else if (_status_ticks % 5 == 0 && _mode == Mode::Watch)
         KP_LOGI("status: watch %.1f MHz, cpu demod %.0f%% decode %.0f%%, dropped usb %llu decode %llu, restarts %llu, "
                 "stale %llu, %s %s lock %.2f fps %.0f, acq %llu lost %llu rephase %llu, gaps bridged %llu dropped %llu, "
@@ -782,6 +830,7 @@ void Radio::handle_watch(Bank &b) {
   double pa, pb;
   unpack_ab(b, comb, pa, pb);
   measure(b, pa, pb);
+  if (_app_gain) analog_gain(b, comb && _iqb.size() == _iq.size());
   if (!_iq.empty()) {  // each antenna's level, for the status line (a fade, or the transmitter gone at once)
     const auto dbfs = [&](double p) { return static_cast<float>(10 * std::log10(std::max(p / _iq.size(), 1e-3) / (2048.0 * 2048.0))); };
     _lvl_a_db.store(dbfs(pa), std::memory_order_relaxed);
@@ -1537,7 +1586,7 @@ std::string Radio::status_json() {
     // a signal acquired: a transmitter's picture is being decoded (analog: the line and field timing found, also
     // through a weak spell the hold rides out; HDZero: its sync, with frames). The app keeps the computer awake on it.
     const bool acquired = _mode == Mode::Watch &&
-                          (_watch_kind == Kind::Hdz ? _hstat.locked && _hfps > 0 : !_vstats.acquiring);
+                          (_watch_kind == Kind::Hdz ? hdz_picture() : !_vstats.acquiring);
     o << ",\"acquired\":" << (acquired ? "true" : "false");
   }
   if (_mode == Mode::Watch && _watch_kind == Kind::Hdz) status_hdz(o);
@@ -1548,7 +1597,8 @@ std::string Radio::status_json() {
     << ",\"upside_down\":" << _vstats.upside_down << ",\"auto_rate\":" << _auto_rate_now.load()
     << ",\"clicks_repaired\":" << _vstats.clicks_repaired
     << ",\"lines_kept\":" << _vstats.lines_kept << ",\"colour\":" << (_vstats.colour ? "true" : "false") << ",\"wide\":" << _vstats.wide << "}";
-  {
+  if (_hgain_status >= 0) o << ",\"gain_now\":" << _hgain_status;  // the gain the app picked (HDZero, Auto gain)
+  if (!(_mode == Mode::Watch && _watch_kind == Kind::Hdz)) {  // (HDZero's are in status_hdz)
     const auto &d = _comb_status.s;
     o << ",\"antennas\":{\"diversity\":" << _comb_status.mode << ",\"fallback\":" << _comb_status.fallback << ",\"lag\":" << d.lag << ",\"lag_measured\":"
       << (d.lag_measured ? "true" : "false") << ",\"active\":" << d.active << ",\"switches\":" << d.switches << ",\"snr_a\":" << d.snr_a_db

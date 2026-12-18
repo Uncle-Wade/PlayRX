@@ -417,8 +417,13 @@ void Receiver::worker() {
     const float gate = static_cast<float>(0.05 + 0.95 * std::exp(-(dt / 0.12) * (dt / 0.12)));
     const float gate_a = static_cast<float>(0.14 + 0.86 * std::exp(-(dt / 0.25) * (dt / 0.25)));
     size_t np = rng() & (noise.size() - 1) & ~size_t(1);
-    auto q12 = [](float v) {
-      const int x = std::max(-2048, std::min(2047, static_cast<int>(std::lround(v))));
+    // the fixed gain's effect on the stream: the levels above are at 30 dB, the signal and the receiver's own noise
+    // grow or shrink with the gain together (the chip's AGC: as at 30 dB); and each bank stamped with the gain it was
+    // taken at, as wifi-sdr does (BankMeta::gain_db). For the app's Auto gain (HDZero's, analog's).
+    const float gscale = s.agc ? 1.f : static_cast<float>(std::pow(10.0, (s.gain_db - 30) / 20));
+    m.gain_db = s.agc ? -1 : s.gain_db;
+    auto q12 = [gscale](float v) {
+      const int x = std::max(-2048, std::min(2047, static_cast<int>(std::lround(v * gscale))));
       return static_cast<uint64_t>(x & 0xFFF);
     };
     // PLAYRX_SIM_DEAF=S: from S seconds in, both paths deaf (a standing level, almost nothing moving, as the 8812BU
